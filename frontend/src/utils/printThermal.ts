@@ -81,15 +81,17 @@ export async function printThermalReceipt(data: ThermalReceiptData) {
   const isSplit = paymentMethod === 'SPLIT' || (Number(invoice.split_cash_amount) > 0 && Number(invoice.split_bank_amount) > 0);
   const isBank = !isSplit && (paymentMethod === 'BANK' || paymentMethod === 'BANK_TRANSFER' || !!invoice.bank_name);
   const isCheque = !isSplit && paymentMethod === 'CHEQUE';
+  const isDirectToSupplier = !isSplit && paymentMethod === 'DIRECT_TO_SUPPLIER';
   const bankNameStr = '';
+  const supplierNameStr = invoice.supplier_name ? ` (${invoice.supplier_name})` : '';
 
   const splitCash = Number(invoice.split_cash_amount ?? invoice.cash_tendered ?? 0);
   const splitBank = Number(invoice.split_bank_amount ?? 0);
 
   const paidAmount = Number(invoice.paid_amount ?? invoice.amount_paid ?? 0);
-  const cashTendered = isSplit ? splitCash : (isBank || isCheque ? paidAmount : Number(invoice.cash_tendered ?? paidAmount));
+  const cashTendered = isSplit ? splitCash : (isBank || isCheque || isDirectToSupplier ? paidAmount : Number(invoice.cash_tendered ?? paidAmount));
   const balanceDue = Number(invoice.balance_due ?? Math.max(0, totalAmount - paidAmount));
-  const changeReturn = isBank || isCheque ? 0 : Number(invoice.change_returned ?? Math.max(0, (isSplit ? (splitCash + splitBank) : cashTendered) - totalAmount));
+  const changeReturn = isBank || isCheque || isDirectToSupplier ? 0 : Number(invoice.change_returned ?? Math.max(0, (isSplit ? (splitCash + splitBank) : cashTendered) - totalAmount));
 
   // Safe printable width for Black Copper BC-86AC: 66mm
   // Column distribution: 52% Item & Urdu, 14% Qty, 17% Rate, 17% Total
@@ -311,6 +313,11 @@ export async function printThermalReceipt(data: ThermalReceiptData) {
             ` : isCheque ? `
               <div class="flex" style="font-weight: 700; margin-bottom: 2px; padding-right: 2px;">
                 <span>Cheque Payment${bankNameStr}:</span>
+                <span>Rs. ${paidAmount.toLocaleString()}</span>
+              </div>
+            ` : isDirectToSupplier ? `
+              <div class="flex" style="font-weight: 700; margin-bottom: 2px; padding-right: 2px;">
+                <span>Direct to Supplier${supplierNameStr}:</span>
                 <span>Rs. ${paidAmount.toLocaleString()}</span>
               </div>
             ` : `

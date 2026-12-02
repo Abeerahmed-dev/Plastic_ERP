@@ -21,6 +21,7 @@ export interface POSCheckoutData {
   amount_paid?: number;
   payment_method?: string;
   bank_account_id?: string;
+  supplier_id?: string;
   split_cash_amount?: number;
   split_bank_amount?: number;
   offline_id?: string;
@@ -66,6 +67,7 @@ export interface POSHeldOrder {
   split_cash_amount?: number | null;
   split_bank_amount?: number | null;
   bank_account_id?: string | null;
+  supplier_id?: string | null;
   slip_mode?: string;
   creator_name?: string;
   created_at: string;

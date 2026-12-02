@@ -1,6 +1,7 @@
 import type { Knex } from 'knex';
 import db from '../../db/knex';
 import { CreatePaymentInput } from './payments.schemas';
+import { recordDirectToSupplierContraPayment } from './tripartite-contra.helper';
 
 export async function generateNextPaymentNumber(trx: Knex.Transaction | Knex = db): Promise<string> {
   const rows = await trx('customer_payments')
@@ -327,38 +328,16 @@ export async function createPayment(
 
     // 2. If payment_method === 'DIRECT_TO_SUPPLIER' & supplier_id present, execute mirrored AP insert into supplier_payments
     if (input.payment_method === 'DIRECT_TO_SUPPLIER' && input.supplier_id) {
-      const rows = await trx('supplier_payments')
-        .where('payment_number', 'like', 'PAY-OUT-%')
-        .select('payment_number');
-
-      let maxNum = 0;
-      for (const r of rows) {
-        if (r.payment_number) {
-          const numPart = r.payment_number.replace('PAY-OUT-', '');
-          const num = parseInt(numPart, 10);
-          if (!isNaN(num) && num > maxNum) {
-            maxNum = num;
-          }
-        }
-      }
-      const supplierPaymentNumber = `PAY-OUT-${(maxNum + 1).toString().padStart(5, '0')}`;
-
-      const contraNotes = input.notes 
-        ? input.notes 
+      const contraNotes = input.notes
+        ? input.notes
         : `Direct settlement received from customer ID: ${input.customer_id}`;
 
-      await trx('supplier_payments').insert({
-        supplier_id: input.supplier_id,
-        purchase_invoice_id: null,
-        payment_number: supplierPaymentNumber,
-        payment_date: input.payment_date,
+      await recordDirectToSupplierContraPayment(trx, {
+        supplierId: input.supplier_id,
         amount: input.amount,
-        payment_method: 'CONTRA_CUSTOMER',
-        payment_type: 'INVOICE_SETTLEMENT',
-        bank_account_id: null,
+        paymentDate: input.payment_date,
         notes: contraNotes,
-        cheque_status: 'CLEARED',
-        created_by: userId || null,
+        userId: userId || null,
       });
     }
 

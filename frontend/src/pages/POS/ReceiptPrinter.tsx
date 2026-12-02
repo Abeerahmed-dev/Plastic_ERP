@@ -50,15 +50,17 @@ export const ReceiptPrinter = forwardRef<HTMLDivElement, ReceiptProps>(
     const isSplit = paymentMethod === 'SPLIT' || (Number(invoice.split_cash_amount) > 0 && Number(invoice.split_bank_amount) > 0);
     const isBank = !isSplit && (paymentMethod === 'BANK' || paymentMethod === 'BANK_TRANSFER' || !!invoice.bank_name);
     const isCheque = !isSplit && paymentMethod === 'CHEQUE';
+    const isDirectToSupplier = !isSplit && paymentMethod === 'DIRECT_TO_SUPPLIER';
     const bankNameStr = '';
+    const supplierNameStr = invoice.supplier_name ? ` (${invoice.supplier_name})` : '';
 
     const splitCash = Number(invoice.split_cash_amount ?? invoice.cash_tendered ?? 0);
     const splitBank = Number(invoice.split_bank_amount ?? 0);
 
     const paidAmount = Number(invoice.paid_amount ?? invoice.amount_paid ?? 0);
-    const cashTendered = isSplit ? splitCash : (isBank || isCheque ? paidAmount : Number(invoice.cash_tendered ?? paidAmount));
+    const cashTendered = isSplit ? splitCash : (isBank || isCheque || isDirectToSupplier ? paidAmount : Number(invoice.cash_tendered ?? paidAmount));
     const balanceDue = Number(invoice.balance_due ?? Math.max(0, totalAmount - paidAmount));
-    const changeReturn = isBank || isCheque ? 0 : Number(invoice.change_returned ?? Math.max(0, (isSplit ? (splitCash + splitBank) : cashTendered) - totalAmount));
+    const changeReturn = isBank || isCheque || isDirectToSupplier ? 0 : Number(invoice.change_returned ?? Math.max(0, (isSplit ? (splitCash + splitBank) : cashTendered) - totalAmount));
 
     const receiptContent = (
       <div
@@ -305,6 +307,11 @@ export const ReceiptPrinter = forwardRef<HTMLDivElement, ReceiptProps>(
                   ) : isCheque ? (
                     <div className="flex justify-between font-semibold">
                       <span>Cheque Payment{bankNameStr} / چیک وصول:</span>
+                      <span>Rs. {paidAmount.toLocaleString()}</span>
+                    </div>
+                  ) : isDirectToSupplier ? (
+                    <div className="flex justify-between font-semibold">
+                      <span>Direct to Supplier{supplierNameStr} / سپلائر ادائیگی:</span>
                       <span>Rs. {paidAmount.toLocaleString()}</span>
                     </div>
                   ) : (

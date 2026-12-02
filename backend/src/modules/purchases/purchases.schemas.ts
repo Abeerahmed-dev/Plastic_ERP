@@ -25,6 +25,7 @@ export const createPurchaseInvoiceSchema = z.object({
   due_date: z.string().optional().nullable(),
   discount: z.number().min(0).default(0),
   delivery_charges: z.number().min(0).optional().default(0),
+  cartage_badana: z.number().min(0).optional().default(0),
   advance_applied_amount: z.number().min(0).optional().default(0),
   notes: z.string().optional().nullable(),
   items: z.array(purchaseItemSchema).min(1, 'At least one item is required'),
@@ -36,6 +37,7 @@ export const editPurchaseInvoiceSchema = z.object({
   due_date: z.string().optional().nullable(),
   discount: z.number().min(0).default(0),
   delivery_charges: z.number().min(0).optional().default(0),
+  cartage_badana: z.number().min(0).optional().default(0),
   notes: z.string().optional().nullable(),
   items: z.array(purchaseItemSchema).min(1, 'At least one item is required'),
 });

@@ -545,9 +545,9 @@ export const MainLayout = () => {
       {/* Right: slim topbar + page content (full width when on POS) */}
       <div className={`flex flex-col flex-1 ${!hideSidebar ? 'lg:ml-60' : ''} min-h-screen min-w-0 overflow-x-hidden print:ml-0 print:p-0`}>
         {/* Top bar */}
-        <header className="sticky top-0 z-20 bg-slate-900 border-b border-slate-800 h-16 flex items-center px-4 sm:px-6 justify-between shrink-0 shadow-sm print:hidden">
+        <header className="sticky top-0 z-20 bg-slate-900 border-b border-slate-800 h-16 flex items-center px-4 sm:px-6 justify-between gap-3 shrink-0 shadow-sm print:hidden">
           {/* Left: Hamburger & Brand logo */}
-          <div className="flex items-center gap-2.5 z-10">
+          <div className="flex items-center gap-2.5 z-10 shrink-0">
             {!isPOSPage && (
               <button
                 onClick={() => setMobileSidebarOpen(true)}
@@ -588,14 +588,14 @@ export const MainLayout = () => {
             )}
           </div>
 
-          {/* Centered Dynamic Page Heading when ON POS */}
+          {/* Centered Dynamic Page Heading when ON POS (flex-1 keeps it centered in free space without overlapping right buttons) */}
           {isPOSPage && (
-            <div className="absolute left-1/2 -translate-x-1/2 flex flex-col items-center text-center z-0 pointer-events-none">
-              <h1 className="text-base sm:text-lg font-bold text-white tracking-tight leading-none">
+            <div className="flex-1 min-w-0 flex flex-col items-center justify-center text-center px-2">
+              <h1 className="text-sm sm:text-base xl:text-lg font-bold text-white tracking-tight leading-none truncate max-w-full">
                 {currentPage.title}
               </h1>
               {currentPage.subtitle && (
-                <p className="hidden md:block text-[11px] text-amber-400/90 font-medium mt-1 leading-none">
+                <p className="hidden md:block text-[11px] text-amber-400/90 font-medium mt-1 leading-none truncate max-w-full">
                   {currentPage.subtitle}
                 </p>
               )}
@@ -603,7 +603,7 @@ export const MainLayout = () => {
           )}
 
           {/* Right: POS Sale Invoices + Walk-in POS + Go to SBS ERP + User info chip */}
-          <div className="flex items-center gap-2.5 z-10">
+          <div className="flex items-center gap-2 z-10 shrink-0 whitespace-nowrap">
             {/* POS Sale Invoices button: directly beside Go to SBS ERP */}
             {isPOSPage && (
               <Link

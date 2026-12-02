@@ -1,11 +1,12 @@
 import { useEffect, useState, useMemo, useRef } from 'react';
-import { X, Plus, Trash2, Loader2, Layers, Wallet, AlertCircle, RefreshCw, Printer, PauseCircle, Clock, Banknote, CheckCircle2, Split, CreditCard, User } from 'lucide-react';
+import { X, Plus, Trash2, Loader2, Layers, Wallet, AlertCircle, RefreshCw, Printer, PauseCircle, Clock, Banknote, CheckCircle2, Split, CreditCard, User, Search } from 'lucide-react';
 import { useForm, useFieldArray } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { invoicesService } from '../../services/invoices.service';
 import { getCustomers } from '../../services/customers.service';
+import { getSuppliers } from '../../services/suppliers.service';
 import { productsService } from '../../services/products.service';
 import { bankAccountsService } from '../../services/bank-accounts.service';
 import { posService, POSHeldOrder } from '../../services/pos.service';
@@ -22,9 +23,10 @@ import {
 import { SearchableCombobox, ComboboxOption } from '../../components/SearchableCombobox';
 import { toast, handleApiError } from '../../utils/toast';
 import { HeldInvoicesModal } from './HeldInvoicesModal';
+import { SupplierPickerModal } from '../../components/Modals/SupplierPickerModal';
 import { DateInput } from '../../components/DateInput';
 import { compareProducts, groupProductsByFamily, formatSizeOnly } from '../../utils/productSorting';
-import { invalidateSalesInvoiceQueries } from '../../utils/querySync';
+import { invalidateSalesInvoiceQueries, invalidateSupplierPaymentQueries } from '../../utils/querySync';
 import { erpSyncBus } from '../../utils/erpSyncBus';
 
 const itemSchema = z.object({
@@ -71,6 +73,8 @@ export const InvoiceFormModal = ({ isOpen = true, onClose, onSuccess, initialHel
   const [applyAdvance, setApplyAdvance] = useState(false);
   const [advanceAppliedAmount, setAdvanceAppliedAmount] = useState('0');
   const [paymentAccountId, setPaymentAccountId] = useState<string>('CASH_DRAWER');
+  const [selectedSupplierId, setSelectedSupplierId] = useState<string>('');
+  const [isSupplierPickerOpen, setIsSupplierPickerOpen] = useState(false);
   const [isSplitPayment, setIsSplitPayment] = useState(false);
   const [splitRows, setSplitRows] = useState<SplitPaymentRow[]>([
     { payment_account_id: 'CASH_DRAWER', amount: '' },
@@ -82,6 +86,12 @@ export const InvoiceFormModal = ({ isOpen = true, onClose, onSuccess, initialHel
     queryKey: ['bank-accounts'],
     queryFn: () => bankAccountsService.getBankAccounts(),
   });
+  const { data: suppliersResponse } = useQuery({
+    queryKey: ['suppliers', 'all-for-invoice-form'],
+    queryFn: () => getSuppliers({ limit: 5000 }),
+    enabled: isOpen,
+  });
+  const suppliers = suppliersResponse?.data || [];
   const {
     data: productsResponse,
     isLoading: isLoadingProducts,
@@ -545,6 +555,7 @@ export const InvoiceFormModal = ({ isOpen = true, onClose, onSuccess, initialHel
     if (restoredSplits) {
       setIsSplitPayment(true);
       setSplitRows(restoredSplits);
+      setSelectedSupplierId('');
     } else {
       setIsSplitPayment(false);
       const restoredAccountId = erpMeta.payment_account_id || (order as any).payment_account_id || order.bank_account_id;
@@ -553,6 +564,7 @@ export const InvoiceFormModal = ({ isOpen = true, onClose, onSuccess, initialHel
       } else {
         setPaymentAccountId('CASH_DRAWER');
       }
+      setSelectedSupplierId(erpMeta.supplier_id || (order as any).supplier_id || '');
     }
 
     deleteHeldOrderMutation.mutate(order.id);
@@ -589,6 +601,7 @@ export const InvoiceFormModal = ({ isOpen = true, onClose, onSuccess, initialHel
         date: watch('date') || getLocalDateString(),
         due_date: '',
         payment_account_id: isCashCustomer ? (isSplitPayment ? splitRows[0]?.payment_account_id : paymentAccountId) : undefined,
+        supplier_id: isCashCustomer && !isSplitPayment && paymentAccountId === 'DIRECT_TO_SUPPLIER' ? selectedSupplierId : undefined,
         payment_splits: isCashCustomer && isSplitPayment ? splitRows.map((r) => ({ payment_account_id: r.payment_account_id, amount: Number(r.amount) || 0 })) : undefined,
         printCopyMode,
       };
@@ -611,7 +624,7 @@ export const InvoiceFormModal = ({ isOpen = true, onClose, onSuccess, initialHel
       });
 
       const resolvedBankAccountId =
-        isCashCustomer && !isSplitPayment && paymentAccountId && paymentAccountId !== 'CASH_DRAWER'
+        isCashCustomer && !isSplitPayment && paymentAccountId && paymentAccountId !== 'CASH_DRAWER' && paymentAccountId !== 'DIRECT_TO_SUPPLIER'
           ? paymentAccountId
           : null;
 
@@ -626,8 +639,11 @@ export const InvoiceFormModal = ({ isOpen = true, onClose, onSuccess, initialHel
         delivery_charge: Number(delivery_charge) || 0,
         slip_charges: Number(slip_charges !== undefined ? slip_charges : 0),
         total_amount: total,
-        payment_method: isCashCustomer ? (isSplitPayment ? 'SPLIT' : (paymentAccountId === 'CASH_DRAWER' ? 'CASH' : 'BANK_TRANSFER')) : 'CREDIT',
+        payment_method: isCashCustomer
+          ? (isSplitPayment ? 'SPLIT' : (paymentAccountId === 'CASH_DRAWER' ? 'CASH' : (paymentAccountId === 'DIRECT_TO_SUPPLIER' ? 'DIRECT_TO_SUPPLIER' : 'BANK_TRANSFER')))
+          : 'CREDIT',
         bank_account_id: resolvedBankAccountId,
+        supplier_id: isCashCustomer && !isSplitPayment && paymentAccountId === 'DIRECT_TO_SUPPLIER' ? (selectedSupplierId || null) : null,
         split_cash_amount: isCashCustomer && isSplitPayment
           ? splitRows.filter((r) => r.payment_account_id === 'CASH_DRAWER').reduce((s, r) => s + (Number(r.amount) || 0), 0)
           : null,
@@ -698,6 +714,8 @@ export const InvoiceFormModal = ({ isOpen = true, onClose, onSuccess, initialHel
       status: paidAmt >= total ? 'PAID' : (paidAmt > 0 ? 'PARTIAL' : 'UNPAID'),
       payment_method: cleanData.payment_method,
       payment_splits: cleanData.payment_splits,
+      supplier_id: cleanData.supplier_id || null,
+      supplier_name: cleanData.supplier_id ? (suppliers.find((s: any) => s.id === cleanData.supplier_id)?.name || undefined) : undefined,
       notes: cleanData.notes || null,
       created_by_name: user?.name || 'Staff',
       created_by_role: user?.roleName || user?.role || 'ADMIN',
@@ -734,6 +752,12 @@ export const InvoiceFormModal = ({ isOpen = true, onClose, onSuccess, initialHel
     mutationFn: (data: FormData) => invoicesService.createInvoice(data as any),
     onSuccess: (createdInvoice: any) => {
       invalidateSalesInvoiceQueries(qc);
+      if (
+        createdInvoice?.payment_method === 'DIRECT_TO_SUPPLIER' ||
+        (invoiceMode === 'CASH' && !isSplitPayment && paymentAccountId === 'DIRECT_TO_SUPPLIER')
+      ) {
+        invalidateSupplierPaymentQueries(qc);
+      }
       erpSyncBus.emit('invoice', { invoice: createdInvoice });
       toast.success('Sales invoice created and saved successfully!');
 
@@ -783,6 +807,8 @@ export const InvoiceFormModal = ({ isOpen = true, onClose, onSuccess, initialHel
         setApplyAdvance(false);
         setAdvanceAppliedAmount('0');
         setPaymentAccountId('CASH_DRAWER');
+        setSelectedSupplierId('');
+        setIsSupplierPickerOpen(false);
         setIsSplitPayment(false);
         setSplitRows([
           { payment_account_id: 'CASH_DRAWER', amount: '' },
@@ -806,6 +832,7 @@ export const InvoiceFormModal = ({ isOpen = true, onClose, onSuccess, initialHel
     if (!isOpen) return;
 
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
+      if (isSupplierPickerOpen) return;
       // Ctrl+Enter or F9 -> Save and Print Invoice
       if ((e.ctrlKey && e.key === 'Enter' && !e.shiftKey) || e.key === 'F9') {
         e.preventDefault();
@@ -838,7 +865,7 @@ export const InvoiceFormModal = ({ isOpen = true, onClose, onSuccess, initialHel
 
     window.addEventListener('keydown', handleGlobalKeyDown);
     return () => window.removeEventListener('keydown', handleGlobalKeyDown);
-  }, [isOpen, mutation.isPending, isHolding, hasAnyEmptySize, fields.length, isCashCustomer, isSplitPayment, isSplitBalanced]);
+  }, [isOpen, mutation.isPending, isHolding, hasAnyEmptySize, fields.length, isCashCustomer, isSplitPayment, isSplitBalanced, isSupplierPickerOpen]);
 
   const onSubmit = async (data: FormData) => {
     try {
@@ -871,6 +898,10 @@ export const InvoiceFormModal = ({ isOpen = true, onClose, onSuccess, initialHel
             toast.error('Please select a payment account to settle the cash invoice.');
             return;
           }
+          if (paymentAccountId === 'DIRECT_TO_SUPPLIER' && !selectedSupplierId) {
+            toast.error('Please select a target supplier for Direct to Supplier payment.');
+            return;
+          }
         }
       }
 
@@ -898,7 +929,14 @@ export const InvoiceFormModal = ({ isOpen = true, onClose, onSuccess, initialHel
         advance_applied_amount: (!isCashCustomer && applyAdvance) ? Math.round(Number(advanceAppliedAmount || 0) * 100) / 100 : 0,
         payment_splits: cleanSplits,
         payment_account_id: isCashCustomer ? (isSplitPayment ? cleanSplits?.[0]?.payment_account_id : paymentAccountId) : undefined,
-        payment_method: isCashCustomer ? (isSplitPayment ? 'SPLIT' : (paymentAccountId === 'CASH_DRAWER' ? 'CASH' : 'BANK_TRANSFER')) : undefined,
+        payment_method: isCashCustomer
+          ? (isSplitPayment
+            ? 'SPLIT'
+            : (paymentAccountId === 'CASH_DRAWER'
+              ? 'CASH'
+              : (paymentAccountId === 'DIRECT_TO_SUPPLIER' ? 'DIRECT_TO_SUPPLIER' : 'BANK_TRANSFER')))
+          : undefined,
+        supplier_id: isCashCustomer && !isSplitPayment && paymentAccountId === 'DIRECT_TO_SUPPLIER' ? selectedSupplierId : undefined,
         offline_id: offlineId,
         offline_timestamp: offlineTimestamp,
         items: data.items.map(({ bags_input: _bagsInput, selected_family_name, selected_variant_id: _selectedVariantId, ...i }) => {
@@ -1131,7 +1169,9 @@ export const InvoiceFormModal = ({ isOpen = true, onClose, onSuccess, initialHel
                         const trimmed = customName.trim();
                         setValue('walk_in_customer_name', trimmed, { shouldValidate: true });
                         setWalkInName(trimmed);
-                        setValue('customer_id', '', { shouldValidate: false });
+                        if (trimmed) {
+                          setValue('customer_id', '', { shouldValidate: false });
+                        }
                       }}
                       onSelectNext={() => focusField('item-0-family')}
                       onTabNext={() => focusField('item-0-family')}
@@ -1192,9 +1232,8 @@ export const InvoiceFormModal = ({ isOpen = true, onClose, onSuccess, initialHel
               <table className="min-w-full divide-y divide-slate-200 text-sm text-left">
                 <thead className="bg-slate-50">
                   <tr>
-                    <th className="px-4 py-3 text-xs font-semibold text-slate-600 uppercase tracking-wider w-[26%]">Product</th>
-                    <th className="px-4 py-3 text-xs font-semibold text-slate-600 uppercase tracking-wider w-[24%]">Size / Variant</th>
-                    <th className="px-4 py-3 text-xs font-semibold text-slate-600 uppercase tracking-wider w-24 min-w-[75px] text-center">Bags (Opt.)</th>
+                    <th className="px-4 py-3 text-xs font-semibold text-slate-600 uppercase tracking-wider w-[28%]">Product</th>
+                    <th className="px-4 py-3 text-xs font-semibold text-slate-600 uppercase tracking-wider w-[26%]">Size / Variant</th>
                     <th className="px-4 py-3 text-xs font-semibold text-slate-600 uppercase tracking-wider w-28">QTY (KG)</th>
                     <th className="px-4 py-3 text-xs font-semibold text-slate-600 uppercase tracking-wider w-32">PRICE / KG</th>
                     <th className="px-4 py-3 text-xs font-semibold text-slate-600 uppercase tracking-wider w-36">TOTAL (PKR)</th>
@@ -1315,39 +1354,15 @@ export const InvoiceFormModal = ({ isOpen = true, onClose, onSuccess, initialHel
                                   />
                                   <span>
                                     Available Stock: <strong>{available_stock.toLocaleString()} KG</strong>
-                                    {bagWeight > 0 && (
-                                      <span className="font-semibold text-slate-500 ml-1">
-                                        ({availableBags} Bags)
-                                      </span>
-                                    )}
                                   </span>
                                 </span>
                               </div>
-                              <span className="text-[10px] text-slate-400 block font-medium">
-                                Std Weight: {bagWeight.toFixed(2)} KG / Bag
-                              </span>
                             </div>
                           )}
 
                           {itemError?.product_id && !!rowFamily && !selectedProdId && (
                             <p className="text-xs text-red-600 mt-1">{itemError.product_id.message}</p>
                           )}
-                        </td>
-
-                        <td className="px-4 py-3 align-top w-24 min-w-[75px]">
-                          <input
-                            id={`item-${index}-bags`}
-                            type="number"
-                            step="0.1"
-                            disabled={!selectedProdId}
-                            placeholder="0"
-                            value={items[index]?.bags_input ?? ''}
-                            onChange={(e) => handleBagsChange(index, e.target.value)}
-                            onFocus={(e) => e.target.select()}
-                            onKeyDown={(e) => handleRowKeyDown(e, index, 'bags')}
-                            className="w-full px-3 py-2 text-sm border border-slate-300 rounded-xl text-slate-900 text-center font-medium bg-white [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed transition-colors"
-                          />
-                          <span className="text-[10px] text-slate-400 block mt-1 text-center">Bags helper</span>
                         </td>
 
                         <td className="px-4 py-3 align-top min-w-[130px]">
@@ -1656,34 +1671,87 @@ export const InvoiceFormModal = ({ isOpen = true, onClose, onSuccess, initialHel
                   </div>
                 ) : (
                   /* Single Mode */
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-3 border-t border-emerald-200/80">
-                    <div>
-                      <label htmlFor="invoice-payment-account" className="block text-xs font-bold text-slate-800 mb-1">
-                        Payment Account / Method <span className="text-red-500">*</span>
-                      </label>
-                      <select
-                        id="invoice-payment-account"
-                        value={paymentAccountId}
-                        onChange={(e) => setPaymentAccountId(e.target.value)}
-                        className="w-full text-sm font-semibold rounded-xl py-2 px-3 border border-emerald-300 bg-white focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 cursor-pointer text-slate-900 shadow-2xs"
-                      >
-                        <option value="CASH_DRAWER">💵 Cash in Drawer (Cash Register)</option>
-                        {bankAccounts
-                          .filter((b: any) => b.is_active)
-                          .map((b: any) => (
-                            <option key={b.id} value={b.id}>
-                              🏦 {b.bank_name} — {b.account_title} ({b.account_number})
-                            </option>
-                          ))}
-                      </select>
+                  <div className="space-y-3 pt-3 border-t border-emerald-200/80">
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      <div>
+                        <label htmlFor="invoice-payment-account" className="block text-xs font-bold text-slate-800 mb-1">
+                          Payment Account / Method <span className="text-red-500">*</span>
+                        </label>
+                        <select
+                          id="invoice-payment-account"
+                          value={paymentAccountId}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setPaymentAccountId(val);
+                            if (val === 'DIRECT_TO_SUPPLIER') {
+                              if (!selectedSupplierId) {
+                                setIsSupplierPickerOpen(true);
+                              }
+                            } else {
+                              setSelectedSupplierId('');
+                            }
+                          }}
+                          className="w-full text-sm font-semibold rounded-xl py-2 px-3 border border-emerald-300 bg-white focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 cursor-pointer text-slate-900 shadow-2xs"
+                        >
+                          <option value="CASH_DRAWER">💵 Cash in Drawer (Cash Register)</option>
+                          {bankAccounts
+                            .filter((b: any) => b.is_active)
+                            .map((b: any) => (
+                              <option key={b.id} value={b.id}>
+                                🏦 {b.bank_name} — {b.account_title} ({b.account_number})
+                              </option>
+                            ))}
+                          <option value="DIRECT_TO_SUPPLIER">🤝 Direct to Supplier (Tripartite)</option>
+                        </select>
+                      </div>
+
+                      {paymentAccountId === 'DIRECT_TO_SUPPLIER' ? (() => {
+                        const chosenSupplier = suppliers.find((s: any) => s.id === selectedSupplierId);
+                        return (
+                          <div>
+                            <label htmlFor="invoice-supplier-picker-btn" className="block text-xs font-bold text-slate-800 mb-1">
+                              Target Supplier (Payable Deduction) <span className="text-red-500">*</span>
+                            </label>
+                            <button
+                              id="invoice-supplier-picker-btn"
+                              type="button"
+                              onClick={() => setIsSupplierPickerOpen(true)}
+                              className="w-full flex items-center justify-between gap-2 rounded-xl py-2 px-3 border border-indigo-300 bg-white hover:bg-indigo-50/60 transition cursor-pointer text-left shadow-2xs"
+                            >
+                              <span className={`text-sm font-semibold truncate ${chosenSupplier ? 'text-slate-900' : 'text-slate-400'}`}>
+                                {chosenSupplier
+                                  ? `${chosenSupplier.name}${chosenSupplier.city ? ` (${chosenSupplier.city})` : ''} — Payable: Rs. ${Number(chosenSupplier.outstanding_payable || 0).toLocaleString()}`
+                                  : '-- Choose Target Supplier --'}
+                              </span>
+                              <span className="inline-flex items-center gap-1 text-xs font-bold px-2.5 py-0.5 rounded-lg bg-indigo-100 text-indigo-700 shrink-0">
+                                <Search className="w-3.5 h-3.5" />
+                                {chosenSupplier ? 'Change' : 'Search'}
+                              </span>
+                            </button>
+                          </div>
+                        );
+                      })() : (
+                        <div className="flex items-center bg-emerald-100/70 rounded-xl px-3.5 py-2 border border-emerald-200">
+                          <CheckCircle2 className="h-5 w-5 text-emerald-600 mr-2.5 shrink-0" />
+                          <p className="text-xs text-emerald-900 font-medium leading-relaxed">
+                            Full Grand Total of <strong className="font-bold text-emerald-950 font-mono">{formatCurrency(total)}</strong> will be settled into <strong className="font-bold text-emerald-950">{paymentAccountId === 'CASH_DRAWER' ? 'Cash in Drawer' : (bankAccounts.find((b: any) => b.id === paymentAccountId)?.bank_name || 'Selected Bank')}</strong> immediately upon saving this invoice.
+                          </p>
+                        </div>
+                      )}
                     </div>
 
-                    <div className="flex items-center bg-emerald-100/70 rounded-xl px-3.5 py-2 border border-emerald-200">
-                      <CheckCircle2 className="h-5 w-5 text-emerald-600 mr-2.5 shrink-0" />
-                      <p className="text-xs text-emerald-900 font-medium leading-relaxed">
-                        Full Grand Total of <strong className="font-bold text-emerald-950 font-mono">{formatCurrency(total)}</strong> will be settled into <strong className="font-bold text-emerald-950">{paymentAccountId === 'CASH_DRAWER' ? 'Cash in Drawer' : (bankAccounts.find((b: any) => b.id === paymentAccountId)?.bank_name || 'Selected Bank')}</strong> immediately upon saving this invoice.
-                      </p>
-                    </div>
+                    {paymentAccountId === 'DIRECT_TO_SUPPLIER' && (
+                      <div className="flex items-center bg-indigo-50/90 rounded-xl px-3.5 py-2 border border-indigo-200">
+                        <CheckCircle2 className="h-5 w-5 text-indigo-600 mr-2.5 shrink-0" />
+                        <p className="text-xs text-indigo-900 font-medium leading-relaxed">
+                          Full Grand Total of <strong className="font-bold text-indigo-950 font-mono">{formatCurrency(total)}</strong> will be deducted directly from{' '}
+                          <strong className="font-bold text-indigo-950">
+                            {suppliers.find((s: any) => s.id === selectedSupplierId)?.name || 'Selected Supplier'}
+                          </strong>
+                          's overall payable ledger immediately upon saving (Cash Drawer & Bank balances remain untouched).
+                        </p>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -1691,12 +1759,6 @@ export const InvoiceFormModal = ({ isOpen = true, onClose, onSuccess, initialHel
 
             <div className="flex justify-end">
               <div className="w-64 space-y-3">
-                <div className="flex justify-between text-sm text-slate-600">
-                  <span>Total Bags</span>
-                  <span className="font-bold font-mono text-slate-800">
-                    {Number(totalBags.toFixed(2)).toLocaleString('en-PK')}
-                  </span>
-                </div>
                 <div className="flex justify-between text-sm text-slate-600">
                   <span>Subtotal</span>
                   <span className="font-semibold text-slate-800">{formatCurrency(subtotal)}</span>
@@ -1890,6 +1952,15 @@ export const InvoiceFormModal = ({ isOpen = true, onClose, onSuccess, initialHel
         onResume={resumeHeldInvoice}
         onDelete={(id) => deleteHeldOrderMutation.mutate(id)}
         isDeleting={deleteHeldOrderMutation.isPending}
+      />
+
+      {/* Searchable Target Supplier Picker Modal */}
+      <SupplierPickerModal
+        isOpen={isSupplierPickerOpen}
+        onClose={() => setIsSupplierPickerOpen(false)}
+        suppliers={suppliers}
+        selectedSupplierId={selectedSupplierId}
+        onSelect={(supplier) => setSelectedSupplierId(supplier.id)}
       />
     </div>
   );

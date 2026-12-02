@@ -7,6 +7,7 @@ import { posService } from '../../services/pos.service';
 import { offlineVaultService, OFFLINE_VAULT_CHANGED_EVENT, OfflineInvoiceRecord } from '../../services/offline-vault.service';
 import { useAuthStore } from '../../store/auth.store';
 import { InvoiceFormModal } from './InvoiceFormModal';
+import { InvoicePOSModal } from './InvoicePOSModal';
 import { HeldInvoicesModal } from './HeldInvoicesModal';
 import { ProcessReturnModal } from './ProcessReturnModal';
 import InvoiceDetailModal, { InvoiceDetailData } from '../../components/InvoiceDetailModal';
@@ -52,6 +53,7 @@ export default function InvoicesListPage({ defaultType }: InvoicesListPageProps 
   const [selectedRoleFilter, setSelectedRoleFilter] = useState<'ALL' | 'ADMIN' | 'CASHIER'>('ALL');
   const [selectedStatus, setSelectedStatus] = useState<string>('All');
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [useClassicModal, setUseClassicModal] = useState(false);
   const [isHeldModalOpen, setIsHeldModalOpen] = useState(false);
   const [resumedHeldData, setResumedHeldData] = useState<any>(null);
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
@@ -804,15 +806,18 @@ export default function InvoicesListPage({ defaultType }: InvoicesListPageProps 
         />
       </div>
 
-      <InvoiceFormModal
-        isOpen={isModalOpen}
-        initialHeldData={resumedHeldData}
-        onClose={() => {
+      {(() => {
+        const handleInvoiceModalClose = () => {
           setIsModalOpen(false);
+          setUseClassicModal(false);
           setResumedHeldData(null);
-        }}
-        onSuccess={async (createdInvoice, copyMode) => {
+        };
+        const handleInvoiceModalSuccess = async (
+          createdInvoice?: any,
+          copyMode?: 'ORIGINAL' | 'DUPLICATE' | 'BOTH'
+        ) => {
           setIsModalOpen(false);
+          setUseClassicModal(false);
           setResumedHeldData(null);
           refetch();
           refetchHeldOrders();
@@ -831,8 +836,24 @@ export default function InvoicesListPage({ defaultType }: InvoicesListPageProps 
             const prepared = prepareInvoiceForPrint(fullInvoice, allProducts);
             setInvoiceToPrint(prepared);
           }
-        }}
-      />
+        };
+        return useClassicModal ? (
+          <InvoiceFormModal
+            isOpen={isModalOpen}
+            initialHeldData={resumedHeldData}
+            onClose={handleInvoiceModalClose}
+            onSuccess={handleInvoiceModalSuccess}
+          />
+        ) : (
+          <InvoicePOSModal
+            isOpen={isModalOpen}
+            initialHeldData={resumedHeldData}
+            onSwitchToClassic={() => setUseClassicModal(true)}
+            onClose={handleInvoiceModalClose}
+            onSuccess={handleInvoiceModalSuccess}
+          />
+        );
+      })()}
 
       <HeldInvoicesModal
         isOpen={isHeldModalOpen}

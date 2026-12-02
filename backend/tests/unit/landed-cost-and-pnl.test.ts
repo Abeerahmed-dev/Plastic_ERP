@@ -200,6 +200,121 @@ describe('Landed Costing & P&L Synchronization Unit Tests', () => {
       expect(updatedBatches.length).toBeGreaterThan(0);
       expect(Number(updatedBatches[0].batch_buy_price_per_kg)).toBe(1000);
     });
+
+    it('should add cartage_badana into both Party Payable (total_amount) and product per-KG landed cost, and preserve it in updateStockDcAndPrices', async () => {
+      const insertedBatches: any[] = [];
+      const insertedInvoices: any[] = [];
+      const updatedBatches: any[] = [];
+
+      const mockTrx: any = jest.fn((tableName: string) => {
+        const query: any = {
+          where: jest.fn().mockImplementation(() => query),
+          whereIn: jest.fn().mockImplementation(() => query),
+          forUpdate: jest.fn().mockImplementation(() => query),
+          orderBy: jest.fn().mockImplementation(() => query),
+          select: jest.fn().mockImplementation(() => query),
+          first: jest.fn().mockImplementation(async () => {
+            if (tableName.startsWith('purchase_invoices')) {
+              return {
+                id: 'pur-cartage-1',
+                invoice_number: 'PUR-0002',
+                delivery_charges: 5000,
+                cartage_badana: 2500,
+                expense_id: null,
+              };
+            }
+            if (tableName.startsWith('products')) {
+              return {
+                id: 'prod-plastic-raw',
+                name: 'PVC Resin Grade A',
+                size: 'Standard',
+                total_stock_kg: 0,
+                rolling_avg_cost_per_kg: 0,
+              };
+            }
+            return null;
+          }),
+          insert: jest.fn().mockImplementation((payload: any) => {
+            if (tableName === 'inventory_batches') insertedBatches.push(payload);
+            if (tableName === 'purchase_invoices') insertedInvoices.push(payload);
+            return {
+              returning: jest.fn().mockResolvedValue([{ id: `${tableName}-uuid-1`, ...payload }]),
+            };
+          }),
+          update: jest.fn().mockImplementation((payload: any) => {
+            if (tableName === 'inventory_batches') updatedBatches.push(payload);
+            return Promise.resolve([1]);
+          }),
+          del: jest.fn().mockResolvedValue(1),
+          then: (resolve: any) => {
+            if (tableName === 'purchase_invoice_items') {
+              return Promise.resolve([
+                { id: 'pii-1', product_id: 'prod-plastic-raw', quantity: 100, unit_price: 900 },
+              ]).then(resolve);
+            }
+            if (tableName === 'inventory_batches') {
+              return Promise.resolve([
+                { remaining_qty: 100, batch_buy_price_per_kg: 975 },
+              ]).then(resolve);
+            }
+            return Promise.resolve([]).then(resolve);
+          },
+        };
+        return query;
+      });
+
+      mockTrx.raw = (val: string) => val;
+      mockTrx.schema = {
+        hasTable: jest.fn().mockResolvedValue(true),
+        hasColumn: jest.fn().mockResolvedValue(true),
+      };
+
+      const mockDb = db as unknown as jest.Mock;
+      mockDb.mockImplementation((tableName: string) => mockTrx(tableName));
+      (mockDb as any).transaction = jest.fn(async (callback: any) => callback(mockTrx));
+      (mockDb as any).raw = (val: string) => val;
+      (mockDb as any).schema = {
+        hasTable: jest.fn().mockResolvedValue(true),
+        hasColumn: jest.fn().mockResolvedValue(true),
+      };
+
+      // 100 KG @ 900 = 90,000 subtotal; discount = 0; DC = 5,000; cartage_badana = 2,500
+      // Party Payable (total_amount) = 90,000 - 0 + 2,500 = 92,500 (DC excluded from party ledger)
+      // Per-KG cost = 900 + (5,000 + 2,500) / 100 = 975/KG
+      await createPurchaseInvoice(
+        {
+          supplier_id: 'supp-1',
+          date: '2026-11-01',
+          delivery_charges: 5000,
+          cartage_badana: 2500,
+          discount: 0,
+          items: [
+            {
+              product_id: 'prod-plastic-raw',
+              quantity_kg: 100,
+              unit_price: 900,
+              total_price: 90000,
+            },
+          ],
+        },
+        'user-admin-1'
+      );
+
+      expect(insertedInvoices.length).toBe(1);
+      expect(Number(insertedInvoices[0].cartage_badana)).toBe(2500);
+      expect(Number(insertedInvoices[0].total_amount)).toBe(92500);
+      expect(Number(insertedInvoices[0].balance_due)).toBe(92500);
+      expect(Number(insertedBatches[0].batch_buy_price_per_kg)).toBe(975);
+
+      // Update DC to 10,000 later -> must preserve cartage_badana (2,500) -> 900 + (10,000 + 2,500)/100 = 1025/KG
+      await updateStockDcAndPrices('pur-cartage-1', {
+        delivery_charges: 10000,
+        items: [{ product_id: 'prod-plastic-raw', selling_price: 1200 }],
+      });
+
+      expect(updatedBatches.length).toBeGreaterThan(0);
+      expect(Number(updatedBatches[0].batch_buy_price_per_kg)).toBe(1025);
+    });
   });
 
   describe('Phase 3: P&L Synchronization (SUM of actual_cogs)', () => {

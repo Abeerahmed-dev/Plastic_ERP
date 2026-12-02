@@ -24,6 +24,7 @@ export interface PurchaseInvoice {
   subtotal: number | string;
   discount: number | string;
   delivery_charges?: number | string;
+  cartage_badana?: number | string;
   total_amount: number | string;
   paid_amount: number | string;
   status: 'UNPAID' | 'PARTIAL' | 'PAID';
@@ -65,6 +66,7 @@ export interface StockUpdatePurchase {
   discount: number;
   total_amount: number;
   delivery_charges: number;
+  cartage_badana?: number;
   expense_id?: string | null;
   supplier_id: string;
   supplier_name: string;

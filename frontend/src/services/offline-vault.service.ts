@@ -27,6 +27,7 @@ export interface OfflineInvoiceRecord {
   subtotal?: number;
   total_amount?: number;
   bank_account_id?: string;
+  supplier_id?: string | null;
   split_cash_amount?: number;
   split_bank_amount?: number;
   created_by_name?: string;
@@ -121,6 +122,7 @@ class OfflineVaultService {
       subtotal: orderData.subtotal,
       total_amount: orderData.total_amount,
       bank_account_id: orderData.bank_account_id,
+      supplier_id: orderData.supplier_id ?? orderData.payload?.supplier_id ?? null,
       split_cash_amount: orderData.split_cash_amount,
       split_bank_amount: orderData.split_bank_amount,
       created_by_name: orderData.created_by_name,
@@ -157,6 +159,7 @@ class OfflineVaultService {
       slip_charges: invoicePayload.slip_charges ?? 0,
       subtotal: printablePreview?.subtotal,
       total_amount: printablePreview?.total_amount,
+      supplier_id: invoicePayload.supplier_id ?? null,
       created_by_name: printablePreview?.created_by_name,
       status: 'PENDING',
     };
@@ -274,6 +277,7 @@ class OfflineVaultService {
           amount_paid: rec.amount_paid ?? rec.payload?.amount_paid,
           payment_method: rec.payment_method || rec.payload?.payment_method || 'CASH',
           bank_account_id: rec.bank_account_id ?? rec.payload?.bank_account_id,
+          supplier_id: rec.supplier_id ?? rec.payload?.supplier_id,
           split_cash_amount: rec.split_cash_amount ?? rec.payload?.split_cash_amount,
           split_bank_amount: rec.split_bank_amount ?? rec.payload?.split_bank_amount,
         };

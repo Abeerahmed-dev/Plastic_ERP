@@ -1,13 +1,14 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { ShoppingCart, Trash2, AlertCircle, UserCheck, Lock, UserPlus, RotateCcw, Printer, FileText, Copy, Clock, PauseCircle, Play, CheckCircle2, XCircle, Loader2 } from 'lucide-react';
+import { ShoppingCart, Trash2, AlertCircle, UserCheck, Lock, UserPlus, RotateCcw, Printer, FileText, Copy, Clock, PauseCircle, Play, CheckCircle2, XCircle, Loader2, Search } from 'lucide-react';
 import { productsService } from '../../services/products.service';
 import { posService, POSHeldOrder } from '../../services/pos.service';
 import { offlineVaultService, OFFLINE_VAULT_CHANGED_EVENT } from '../../services/offline-vault.service';
 import { offlineMasterCache } from '../../services/offline-master-cache.service';
 import { reportsService } from '../../services/reports.service';
 import { getCustomers } from '../../services/customers.service';
+import { getSuppliers } from '../../services/suppliers.service';
 import { useAuthStore } from '../../store/auth.store';
 import { useReportStore } from '../../store/useReportStore';
 import { printThermalReceipt } from '../../utils/printThermal';
@@ -23,8 +24,9 @@ import { AddCustomerModal } from './AddCustomerModal';
 import { ShiftAuditModal } from './ShiftAuditModal';
 import { HeldOrdersModal } from './HeldOrdersModal';
 import { HoldConfirmModal } from './HoldConfirmModal';
+import { SupplierPickerModal } from '../../components/Modals/SupplierPickerModal';
 import { compareProducts, formatProductTitle, formatSizeOnly } from '../../utils/productSorting';
-import { invalidateSalesInvoiceQueries, invalidateAllDomains } from '../../utils/querySync';
+import { invalidateSalesInvoiceQueries, invalidateSupplierPaymentQueries, invalidateAllDomains } from '../../utils/querySync';
 import { erpSyncBus, useErpSync } from '../../utils/erpSyncBus';
 
 interface CartItem {
@@ -52,17 +54,19 @@ export default function POSPage() {
   const [cart, setCart] = useState<CartItem[]>([]);
   const [discount, setDiscount] = useState<number>(0);
   const [deliveryCharges, setDeliveryCharges] = useState<number>(0);
-  const [slipCharges, setSlipCharges] = useState<number>(0);
+  const [slipCharges, setSlipCharges] = useState<number | ''>(0);
   const [amountPaid, setAmountPaid] = useState<number | ''>('');
   const [paymentMethod, setPaymentMethod] = useState<string>('CASH');
   const [splitCashAmount, setSplitCashAmount] = useState<number | ''>('');
   const [splitBankAmount, setSplitBankAmount] = useState<number | ''>('');
   const [selectedBankAccountId, setSelectedBankAccountId] = useState<string>('');
+  const [selectedSupplierId, setSelectedSupplierId] = useState<string>('');
 
   const [isAddCustomerOpen, setIsAddCustomerOpen] = useState(false);
   const [isShiftAuditOpen, setIsShiftAuditOpen] = useState(false);
   const [isHeldOrdersOpen, setIsHeldOrdersOpen] = useState(false);
   const [isHoldConfirmOpen, setIsHoldConfirmOpen] = useState(false);
+  const [isSupplierPickerOpen, setIsSupplierPickerOpen] = useState(false);
   const [slipMode, setSlipMode] = useState<'SINGLE' | 'DUPLICATE'>('SINGLE');
 
   const [lastInvoice, setLastInvoice] = useState<any>(null);
@@ -208,6 +212,13 @@ export default function POSPage() {
     queryKey: ['bank-accounts'],
     queryFn: () => import('../../services/bank-accounts.service').then(m => m.bankAccountsService.getBankAccounts()),
   });
+
+  // Query Active Suppliers (for Direct to Supplier Tripartite settlements)
+  const { data: suppliersData } = useQuery({
+    queryKey: ['suppliers', 'pos-select'],
+    queryFn: () => getSuppliers({ limit: 5000 }),
+  });
+  const suppliers = suppliersData?.data || [];
 
   // Query Walk-in POS Metrics Summary
   const { data: metrics } = useQuery({
@@ -409,6 +420,7 @@ export default function POSPage() {
         amount_paid: effectiveAmountPaid,
         payment_method: paymentMethod,
         bank_account_id: (paymentMethod === 'BANK' || paymentMethod === 'SPLIT') ? (selectedBankAccountId || undefined) : undefined,
+        supplier_id: paymentMethod === 'DIRECT_TO_SUPPLIER' ? (selectedSupplierId || undefined) : undefined,
         split_cash_amount: isSplit ? effectiveSplitCash : undefined,
         split_bank_amount: isSplit ? effectiveSplitBank : undefined,
         offline_id: offlineIdOverride || pendingClientOfflineIdRef.current || undefined,
@@ -417,11 +429,12 @@ export default function POSPage() {
     onSuccess: async (invoice: any) => {
       const selectedCustomerName = customers.find(c => c.id === selectedCustomerId)?.name || 'Walk-In Customer';
       const selectedBank = bankAccounts.find((b: any) => b.id === selectedBankAccountId);
+      const selectedSupplier = suppliers.find((s: any) => s.id === selectedSupplierId);
       const activeMethod = paymentMethod;
       const tendered = activeMethod === 'CASH'
         ? (invoice.cash_tendered ?? effectiveAmountPaid)
         : (activeMethod === 'SPLIT' ? effectiveSplitCash : 0);
-      const returned = activeMethod === 'BANK'
+      const returned = (activeMethod === 'BANK' || activeMethod === 'DIRECT_TO_SUPPLIER')
         ? 0
         : (invoice.change_returned ?? Math.max(0, (activeMethod === 'SPLIT' ? (effectiveSplitCash + effectiveSplitBank) : effectiveAmountPaid) - total));
       const balanceDue = Math.max(0, total - effectiveAmountPaid);
@@ -435,6 +448,7 @@ export default function POSPage() {
           slip_charges: effectiveSlipCharges,
           payment_method: activeMethod,
           bank_name: selectedBank ? selectedBank.bank_name : (invoice.bank_name || undefined),
+          supplier_name: selectedSupplier ? selectedSupplier.name : (invoice.supplier_name || undefined),
           paid_amount: effectiveAmountPaid,
           cash_tendered: tendered,
           change_returned: returned,
@@ -464,9 +478,13 @@ export default function POSPage() {
       setSplitBankAmount('');
       setSelectedCustomerId('');
       setSelectedBankAccountId('');
+      setSelectedSupplierId('');
 
       // Refresh stock, invoices, customers, bank accounts, and metrics immediately across all pages
       await invalidateSalesInvoiceQueries(queryClient);
+      if (activeMethod === 'DIRECT_TO_SUPPLIER') {
+        await invalidateSupplierPaymentQueries(queryClient);
+      }
       erpSyncBus.emit('pos', { invoice });
 
       toast.success(`Sale ${invoice.invoice_number || 'POS'} completed successfully!`);
@@ -486,11 +504,12 @@ export default function POSPage() {
     try {
       const selectedCustomerName = customers.find(c => c.id === selectedCustomerId)?.name || 'Walk-In Customer';
       const selectedBank = bankAccounts.find((b: any) => b.id === selectedBankAccountId);
+      const selectedSupplier = suppliers.find((s: any) => s.id === selectedSupplierId);
       const activeMethod = paymentMethod;
       const tendered = activeMethod === 'CASH'
         ? effectiveAmountPaid
         : (activeMethod === 'SPLIT' ? effectiveSplitCash : 0);
-      const returned = activeMethod === 'BANK'
+      const returned = (activeMethod === 'BANK' || activeMethod === 'DIRECT_TO_SUPPLIER')
         ? 0
         : Math.max(0, (activeMethod === 'SPLIT' ? (effectiveSplitCash + effectiveSplitBank) : effectiveAmountPaid) - total);
       const balanceDue = Math.max(0, total - effectiveAmountPaid);
@@ -525,6 +544,7 @@ export default function POSPage() {
         amount_paid: effectiveAmountPaid,
         payment_method: activeMethod,
         bank_account_id: (activeMethod === 'BANK' || activeMethod === 'SPLIT') ? (selectedBankAccountId || undefined) : undefined,
+        supplier_id: activeMethod === 'DIRECT_TO_SUPPLIER' ? (selectedSupplierId || undefined) : undefined,
         split_cash_amount: isSplit ? effectiveSplitCash : undefined,
         split_bank_amount: isSplit ? effectiveSplitBank : undefined,
         created_by_name: user?.name || 'Cashier',
@@ -553,6 +573,7 @@ export default function POSPage() {
           total_amount: total,
           payment_method: activeMethod,
           bank_name: selectedBank ? selectedBank.bank_name : undefined,
+          supplier_name: selectedSupplier ? selectedSupplier.name : undefined,
           paid_amount: effectiveAmountPaid,
           cash_tendered: tendered,
           change_returned: returned,
@@ -605,6 +626,7 @@ export default function POSPage() {
       setSplitBankAmount('');
       setSelectedCustomerId('');
       setSelectedBankAccountId('');
+      setSelectedSupplierId('');
 
       toast.warning('Offline Sale: Slip printing & bill saved locally for auto-sync!');
     } catch (err: any) {
@@ -617,11 +639,16 @@ export default function POSPage() {
   const createHeldOrderMutation = useMutation({
     mutationFn: (refNote: string) => {
       const customer = customers.find((c) => c.id === selectedCustomerId);
+      const heldItems = cart.map((item, idx) =>
+        idx === 0 && paymentMethod === 'DIRECT_TO_SUPPLIER' && selectedSupplierId
+          ? { ...item, _pos_supplier_id: selectedSupplierId }
+          : item
+      );
       return posService.createHeldOrder({
         reference_note: refNote,
         customer_id: selectedCustomerId || null,
         customer_name: customer ? customer.name : 'Walk-In Customer',
-        items: cart,
+        items: heldItems,
         subtotal,
         discount,
         delivery_charges: effectiveDeliveryCharges,
@@ -632,6 +659,7 @@ export default function POSPage() {
         split_cash_amount: splitCashAmount !== '' ? Number(splitCashAmount) : null,
         split_bank_amount: splitBankAmount !== '' ? Number(splitBankAmount) : null,
         bank_account_id: selectedBankAccountId || null,
+        supplier_id: paymentMethod === 'DIRECT_TO_SUPPLIER' ? (selectedSupplierId || null) : null,
         slip_mode: slipMode,
       });
     },
@@ -646,6 +674,7 @@ export default function POSPage() {
       setSplitBankAmount('');
       setSelectedCustomerId('');
       setSelectedBankAccountId('');
+      setSelectedSupplierId('');
       queryClient.invalidateQueries({ queryKey: ['posHeldOrders'] });
     },
     onError: (err: any) => {
@@ -670,7 +699,10 @@ export default function POSPage() {
       if (!confirmOverwrite) return;
     }
 
-    setCart(order.items || []);
+    const rawItems = order.items || [];
+    const restoredSupplierId = (rawItems[0] as any)?._pos_supplier_id || (order as any).supplier_id || '';
+    const cleanedItems = rawItems.map(({ _pos_supplier_id, ...rest }: any) => rest);
+    setCart(cleanedItems);
     setSelectedCustomerId(order.customer_id || '');
     setDiscount(Number(order.discount || 0));
     setDeliveryCharges(Number((order as any).delivery_charges || (order as any).delivery_charge || 0));
@@ -679,6 +711,7 @@ export default function POSPage() {
     setSplitCashAmount(order.split_cash_amount !== null && order.split_cash_amount !== undefined ? Number(order.split_cash_amount) : '');
     setSplitBankAmount(order.split_bank_amount !== null && order.split_bank_amount !== undefined ? Number(order.split_bank_amount) : '');
     setSelectedBankAccountId(order.bank_account_id || '');
+    setSelectedSupplierId(restoredSupplierId);
     if (order.slip_mode === 'DUPLICATE' || order.slip_mode === 'SINGLE') {
       setSlipMode(order.slip_mode as any);
     }
@@ -700,6 +733,11 @@ export default function POSPage() {
     if (paymentMethod === 'BANK' && !selectedBankAccountId) {
       alert('Please select a Bank Account for Bank Transfer payment');
       focusField('pos-bank-select');
+      return;
+    }
+    if (paymentMethod === 'DIRECT_TO_SUPPLIER' && !selectedSupplierId) {
+      toast.error('Please select a Target Supplier for Direct to Supplier payment');
+      setIsSupplierPickerOpen(true);
       return;
     }
     if (paymentMethod === 'SPLIT') {
@@ -737,12 +775,13 @@ export default function POSPage() {
   useEffect(() => {
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
       // 1. If any modal is active, let modal handle Escape
-      if (isAddCustomerOpen || isShiftAuditOpen || isHeldOrdersOpen || isHoldConfirmOpen) {
+      if (isAddCustomerOpen || isShiftAuditOpen || isHeldOrdersOpen || isHoldConfirmOpen || isSupplierPickerOpen) {
         if (e.key === 'Escape') {
           setIsAddCustomerOpen(false);
           setIsShiftAuditOpen(false);
           setIsHeldOrdersOpen(false);
           setIsHoldConfirmOpen(false);
+          setIsSupplierPickerOpen(false);
         }
         return;
       }
@@ -811,7 +850,13 @@ export default function POSPage() {
       if (e.altKey && (e.key === 'm' || e.key === 'M')) {
         e.preventDefault();
         setPaymentMethod((prev) => {
-          const next = prev === 'CASH' ? 'BANK' : prev === 'BANK' ? 'SPLIT' : 'CASH';
+          const next = prev === 'CASH'
+            ? 'BANK'
+            : prev === 'BANK'
+              ? 'SPLIT'
+              : prev === 'SPLIT'
+                ? 'DIRECT_TO_SUPPLIER'
+                : 'CASH';
           if ((next === 'BANK' || next === 'SPLIT') && !selectedBankAccountId && bankAccounts.length > 0) {
             setSelectedBankAccountId(bankAccounts[0].id);
           }
@@ -820,7 +865,12 @@ export default function POSPage() {
             setSplitCashAmount(half);
             setSplitBankAmount(Math.round((total - half) * 100) / 100);
           }
-          toast.info(`Payment Method: ${next}`);
+          if (next === 'DIRECT_TO_SUPPLIER' && !selectedSupplierId) {
+            setIsSupplierPickerOpen(true);
+          } else if (next !== 'DIRECT_TO_SUPPLIER') {
+            setSelectedSupplierId('');
+          }
+          toast.info(`Payment Method: ${next === 'DIRECT_TO_SUPPLIER' ? 'Direct to Supplier' : next}`);
           return next;
         });
         return;
@@ -870,9 +920,11 @@ export default function POSPage() {
     isShiftAuditOpen,
     isHeldOrdersOpen,
     isHoldConfirmOpen,
+    isSupplierPickerOpen,
     isCartValid,
     paymentMethod,
     selectedBankAccountId,
+    selectedSupplierId,
     bankAccounts,
     effectiveSplitBank,
     effectiveSplitCash,
@@ -1195,9 +1247,20 @@ return (
         </div>
 
       {/* RIGHT: Cart & Locked Payment Panel (Compact Width w-[350px]) */}
-      <div className="w-[340px] xl:w-[350px] flex flex-col bg-white shadow-[-4px_0_15px_-3px_rgba(0,0,0,0.05)] z-10 shrink-0 dark:bg-[#0c101c] dark:border-l dark:border-[#1e2235]">
-        {/* Cart Item List */}
-        <div className="flex-1 overflow-y-auto px-3 py-1 flex flex-col divide-y divide-slate-100 dark:divide-[#1e2235]">
+      <div className="w-[340px] xl:w-[360px] h-full min-h-0 flex flex-col bg-white shadow-[-4px_0_15px_-3px_rgba(0,0,0,0.05)] z-10 shrink-0 dark:bg-[#0c101c] dark:border-l dark:border-[#1e2235]">
+        {/* Slim Cart Header */}
+        <div className="px-3 py-1.5 border-b border-slate-100 bg-slate-50/70 flex items-center justify-between shrink-0 dark:bg-[#111524] dark:border-[#1e2235]">
+          <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600 flex items-center gap-1.5 dark:text-slate-300">
+            <ShoppingCart className="w-3.5 h-3.5 text-blue-600 dark:text-sky-400" />
+            <span>Cart ({cart.length})</span>
+          </span>
+          <span className="text-[11px] font-bold font-mono text-slate-600 dark:text-slate-400">
+            {formattedTotalWeight} KG • Sub: Rs. {subtotal.toLocaleString()}
+          </span>
+        </div>
+
+        {/* Cart Item List (Guaranteed visible height on all laptop viewports) */}
+        <div className="flex-1 min-h-[180px] overflow-y-auto px-3 py-1 flex flex-col divide-y divide-slate-100 dark:divide-[#1e2235]">
           {cart.length === 0 ? (
             <div className="text-center text-slate-400 my-auto py-8 dark:text-slate-500">
               <ShoppingCart className="w-10 h-10 mx-auto text-slate-300 mb-2 dark:text-slate-600" />
@@ -1383,202 +1446,230 @@ return (
           )}
         </div>
 
-        {/* Footer Payment Form */}
-        <div className="p-3 bg-slate-50 border-t border-slate-200 flex flex-col gap-2 dark:bg-[#0c101c] dark:border-[#1e2235]">
-          <div className="flex justify-between items-center text-xs text-slate-600 font-medium dark:text-slate-400">
-            <span>Total Weight</span>
-            <span className="font-bold text-slate-800 dark:text-white">{formattedTotalWeight} KG</span>
-          </div>
-
-          <div className="flex justify-between items-center text-xs text-slate-600 font-medium dark:text-slate-400">
-            <span>Subtotal</span>
-            <span className="font-bold text-slate-800 dark:text-white">Rs. {subtotal.toLocaleString()}</span>
-          </div>
-
-          <div className="flex justify-between items-center text-xs text-slate-600 font-medium dark:text-slate-400">
-            <span className="flex items-center gap-1">
-              Discount
-            </span>
-            <input
-              type="number"
-              min={0}
-              value={discount || ''}
-              onChange={(e) => setDiscount(parseFloat(e.target.value) || 0)}
-className={`w-20 text-right text-xs font-bold rounded py-0.5 px-2 ${
-                isCashier ? 'bg-slate-100 text-slate-400 cursor-not-allowed border border-slate-200 dark:bg-slate-800 dark:text-slate-500 dark:border-slate-700' : 'bg-white border border-slate-300 dark:bg-[#161925] dark:border-[#2D3349] dark:text-white'
-              }`}
-              disabled={isCashier}
-              placeholder="0"
-            />
-          </div>
-
-          <div className="flex justify-between items-center text-xs text-slate-600 font-medium dark:text-slate-400">
-            <span className="flex items-center gap-1">
-              Delivery / Freight (Rs)
-            </span>
-            <input
-              type="number"
-              min="0"
-              value={deliveryCharges || ''}
-              onChange={(e) => setDeliveryCharges(Math.max(0, parseFloat(e.target.value) || 0))}
-              className="w-20 text-right text-xs font-bold rounded py-0.5 px-2 bg-white border border-slate-300 dark:bg-[#161925] dark:border-[#2D3349] dark:text-white"
-              placeholder="0"
-            />
-          </div>
-
-          <div className="flex justify-between items-center text-xs text-slate-600 font-medium dark:text-slate-400">
-            <span className="flex items-center gap-1">
-              Slip Charges (Rs)
-            </span>
-            <input
-              type="number"
-              min="0"
-              value={slipCharges === 0 ? '0' : (slipCharges || '')}
-              onChange={(e) => setSlipCharges(e.target.value === '' ? 0 : Math.max(0, parseFloat(e.target.value) || 0))}
-              className="w-20 text-right text-xs font-bold rounded py-0.5 px-2 bg-white border border-slate-300 dark:bg-[#161925] dark:border-[#2D3349] dark:text-white"
-              placeholder="0"
-            />
-          </div>
-
-          {hasCreditBalance && availableCredit > 0 && (
-            <div className="flex justify-between items-center text-xs font-bold bg-emerald-100/90 text-emerald-950 p-2 rounded-lg border border-emerald-300 shadow-2xs dark:bg-emerald-950/40 dark:border-emerald-800/60 dark:text-emerald-300">
-              <span className="flex items-center gap-1">
-                <RotateCcw className="w-3 h-3 text-emerald-700 dark:text-emerald-400" />
-                Credit Applied:
-              </span>
-              <span className="font-mono text-emerald-800 text-xs font-black dark:text-emerald-300">
-                - Rs. {appliedCredit.toLocaleString()}
-              </span>
-            </div>
-          )}
-
-          <div className="flex justify-between items-center pt-1.5 border-t border-slate-200 dark:border-[#1e2235]">
-            <span className="text-xs text-slate-800 font-bold dark:text-white">
-              {appliedCredit > 0 ? 'Net Payable' : 'Grand Total'}
-            </span>
-            <span className="text-base text-blue-600 font-black font-mono dark:text-sky-400">Rs. {total.toLocaleString()}</span>
-          </div>
-
-          {/* Payment Method Dropdown (Cash in Drawer, Bank Transfer, or Split Payment) */}
-          <div>
-            <label className="text-[11px] font-bold text-slate-700 block mb-0.5 dark:text-slate-300">
-              Payment Method
-            </label>
-            <select
-              value={paymentMethod}
-              onChange={(e) => {
-                const val = e.target.value;
-                setPaymentMethod(val);
-                if ((val === 'BANK' || val === 'SPLIT') && !selectedBankAccountId && bankAccounts.length > 0) {
-                  setSelectedBankAccountId(bankAccounts[0].id);
-                }
-                if (val === 'SPLIT') {
-                  const half = Math.round((total / 2) * 100) / 100;
-                  setSplitCashAmount(half);
-                  setSplitBankAmount(Math.round((total - half) * 100) / 100);
-                }
-              }}
-              className="w-full text-xs font-bold rounded-lg py-1.5 px-2 border border-slate-300 bg-white focus:ring-1 focus:ring-blue-500 cursor-pointer dark:bg-[#161925] dark:border-[#2D3349] dark:text-white"
-            >
-              <option value="CASH">💵 Cash in Drawer (CASH)</option>
-              <option value="BANK">🏦 Bank Transfer</option>
-              <option value="SPLIT">🔀 Split Payment (Cash + Bank)</option>
-            </select>
-          </div>
-
-          {/* Standard Single Amount Paid Input (when CASH or BANK) */}
-          {paymentMethod !== 'SPLIT' && (
-            <div>
-              <div className="flex justify-between items-center mb-0.5">
-                <label className="text-[11px] font-bold text-slate-700 flex items-center gap-1.5 dark:text-slate-300">
-                  <span>Amount Paid</span>
-                  {amountPaid === '' && total > 0 && (
-                    <span className="text-[10px] text-emerald-600 font-semibold bg-emerald-50 px-1 rounded border border-emerald-200 dark:bg-emerald-950/40 dark:border-emerald-800 dark:text-emerald-300">
-                      Auto: Full (Rs. {total.toLocaleString()})
-                    </span>
-                  )}
+        {/* Footer Payment Form (Scrolls internally only on short viewports / Split mode, keeping Cart & Actions visible) */}
+        <div className="bg-slate-50 border-t border-slate-200 flex flex-col max-h-[60%] min-h-0 dark:bg-[#0c101c] dark:border-[#1e2235]">
+          <div className="px-3 pt-2 pb-1.5 overflow-y-auto flex flex-col gap-1.5 min-h-0">
+            {/* Compact Adjustments Row (Discount, Delivery, smaller Slip Rs) */}
+            <div className="grid grid-cols-12 gap-1.5">
+              <div className="col-span-5">
+                <label className="text-[10px] font-semibold text-slate-500 block mb-0.5 truncate dark:text-slate-400">
+                  Discount
                 </label>
-                <div className="flex gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setAmountPaid(0)}
-                    className="text-[9px] font-bold text-blue-600 bg-blue-50 hover:bg-blue-100 px-1.5 py-0.5 rounded border border-blue-200 transition cursor-pointer dark:bg-blue-950/40 dark:border-blue-800 dark:text-blue-300 dark:hover:bg-blue-900/50"
-                  >
-                    Rs. 0 (Credit)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setAmountPaid(total)}
-                    className="text-[9px] font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 px-1.5 py-0.5 rounded border border-emerald-200 transition cursor-pointer dark:bg-emerald-950/40 dark:border-emerald-800 dark:text-emerald-300 dark:hover:bg-emerald-900/50"
-                  >
-                    Full (Rs. {total.toLocaleString()})
-                  </button>
-                </div>
+                <input
+                  type="number"
+                  min={0}
+                  value={discount || ''}
+                  onChange={(e) => setDiscount(parseFloat(e.target.value) || 0)}
+                  className={`w-full text-right text-xs font-bold rounded-md py-1 px-1.5 ${
+                    isCashier ? 'bg-slate-100 text-slate-400 cursor-not-allowed border border-slate-200 dark:bg-slate-800 dark:text-slate-500 dark:border-slate-700' : 'bg-white border border-slate-300 dark:bg-[#161925] dark:border-[#2D3349] dark:text-white'
+                  }`}
+                  disabled={isCashier}
+                  placeholder="0"
+                />
               </div>
-              <input
-                id="pos-amount-paid"
-                type="number"
-                min={0}
-                value={amountPaid === '' ? '' : amountPaid}
-                onFocus={(e) => e.target.select()}
-                onChange={(e) => setAmountPaid(e.target.value === '' ? '' : Math.max(0, parseFloat(e.target.value) || 0))}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    handleCompleteSale();
-                  } else if (e.key === 'ArrowUp') {
-                    e.preventDefault();
-                    if (cart.length > 0) {
-                      focusField(`pos-cart-qty-${cart[cart.length - 1].product_id}`, true);
-                    } else {
-                      focusField('pos-product-search', true);
-                    }
-                  }
-                }}
-                placeholder={total > 0 ? `Full: Rs. ${total.toLocaleString()}` : '0 (Enter Amount)'}
-                className="w-full text-right font-black text-sm rounded-lg py-1 px-2.5 border border-slate-300 bg-white focus:ring-1 focus:ring-blue-500 font-mono dark:bg-[#161925] dark:border-[#2D3349] dark:text-white"
-              />
-              {amountPaid !== '' && Number(amountPaid) > total && (
-                <div className="mt-1 flex items-center justify-between bg-emerald-50 border border-emerald-200 text-emerald-800 px-2.5 py-1 rounded text-[11px] font-bold dark:bg-emerald-950/40 dark:border-emerald-800 dark:text-emerald-300">
-                  <span>Change Return:</span>
-                  <span className="font-mono text-xs text-emerald-700 dark:text-emerald-400">
-                    Rs. {(Number(amountPaid) - total).toLocaleString()}
-                  </span>
-                </div>
-              )}
-              {amountPaid !== '' && Number(amountPaid) < total && (
-                <div className="mt-1 flex items-center justify-between bg-amber-50 border border-amber-200 text-amber-800 px-2.5 py-1 rounded text-[11px] font-bold dark:bg-amber-950/40 dark:border-amber-800 dark:text-amber-300">
-                  <span>Remaining Due:</span>
-                  <span className="font-mono text-xs text-amber-700 dark:text-amber-400">
-                    Rs. {(total - Number(amountPaid)).toLocaleString()}
-                  </span>
-                </div>
-              )}
-            </div>
-          )}
 
-          {/* Bank Account Dropdown for BANK method */}
-          {paymentMethod === 'BANK' && (
-            <div>
-              <label className="text-[11px] font-bold text-slate-700 block mb-0.5 dark:text-slate-300">
-                Select Bank Account <span className="text-red-500">*</span>
-              </label>
-              <select
-                id="pos-bank-select"
-                value={selectedBankAccountId}
-                onChange={(e) => setSelectedBankAccountId(e.target.value)}
-                className="w-full text-xs font-bold rounded-lg py-1.5 px-2 border border-slate-300 bg-white focus:ring-1 focus:ring-blue-500 cursor-pointer dark:bg-[#161925] dark:border-[#2D3349] dark:text-white"
-                required
-              >
-                <option value="">-- Select Bank Account --</option>
-                {bankAccounts.map((acc: any) => (
-                  <option key={acc.id} value={acc.id}>
-                    {acc.bank_name} — {acc.account_title || acc.name}
-                  </option>
-                ))}
-              </select>
+              <div className="col-span-4">
+                <label className="text-[10px] font-semibold text-slate-500 block mb-0.5 truncate dark:text-slate-400">
+                  Delivery (Rs)
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  value={deliveryCharges || ''}
+                  onChange={(e) => setDeliveryCharges(Math.max(0, parseFloat(e.target.value) || 0))}
+                  className="w-full text-right text-xs font-bold rounded-md py-1 px-1.5 bg-white border border-slate-300 dark:bg-[#161925] dark:border-[#2D3349] dark:text-white"
+                  placeholder="0"
+                />
+              </div>
+
+              <div className="col-span-3">
+                <label className="text-[10px] font-semibold text-slate-500 block mb-0.5 truncate dark:text-slate-400">
+                  Slip (Rs)
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  value={slipCharges === '' ? '' : slipCharges}
+                  onFocus={(e) => e.target.select()}
+                  onChange={(e) => setSlipCharges(e.target.value === '' ? '' : Math.max(0, parseFloat(e.target.value) || 0))}
+                  onBlur={() => {
+                    if (slipCharges === '' || Number(slipCharges) < 0) {
+                      setSlipCharges(0);
+                    }
+                  }}
+                  className="w-full text-right text-xs font-bold rounded-md py-1 px-1.5 bg-white border border-slate-300 dark:bg-[#161925] dark:border-[#2D3349] dark:text-white"
+                  placeholder="0"
+                />
+              </div>
             </div>
-          )}
+
+            {hasCreditBalance && availableCredit > 0 && (
+              <div className="flex justify-between items-center text-[11px] font-bold bg-emerald-100/90 text-emerald-950 px-2 py-1 rounded-lg border border-emerald-300 shadow-2xs dark:bg-emerald-950/40 dark:border-emerald-800/60 dark:text-emerald-300">
+                <span className="flex items-center gap-1">
+                  <RotateCcw className="w-3 h-3 text-emerald-700 dark:text-emerald-400" />
+                  Credit Applied:
+                </span>
+                <span className="font-mono text-emerald-800 text-xs font-black dark:text-emerald-300">
+                  - Rs. {appliedCredit.toLocaleString()}
+                </span>
+              </div>
+            )}
+
+            {/* Payment Method & Amount Paid */}
+            <div className="grid grid-cols-12 gap-1.5 items-end">
+              <div className={paymentMethod === 'SPLIT' ? 'col-span-12' : 'col-span-7'}>
+                <label className="text-[10px] font-bold text-slate-700 block mb-0.5 dark:text-slate-300">
+                  Payment Method
+                </label>
+                <select
+                  value={paymentMethod}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setPaymentMethod(val);
+                    if ((val === 'BANK' || val === 'SPLIT') && !selectedBankAccountId && bankAccounts.length > 0) {
+                      setSelectedBankAccountId(bankAccounts[0].id);
+                    }
+                    if (val === 'SPLIT') {
+                      const half = Math.round((total / 2) * 100) / 100;
+                      setSplitCashAmount(half);
+                      setSplitBankAmount(Math.round((total - half) * 100) / 100);
+                    }
+                    if (val === 'DIRECT_TO_SUPPLIER') {
+                      if (!selectedSupplierId) {
+                        setIsSupplierPickerOpen(true);
+                      }
+                    } else {
+                      setSelectedSupplierId('');
+                    }
+                  }}
+                  className="w-full text-xs font-bold rounded-lg py-1.5 px-2 border border-slate-300 bg-white focus:ring-1 focus:ring-blue-500 cursor-pointer dark:bg-[#161925] dark:border-[#2D3349] dark:text-white"
+                >
+                  <option value="CASH">💵 Cash in Drawer</option>
+                  <option value="BANK">🏦 Bank Transfer</option>
+                  <option value="SPLIT">🔀 Split (Cash + Bank)</option>
+                  <option value="DIRECT_TO_SUPPLIER">🤝 Direct to Supplier</option>
+                </select>
+              </div>
+
+              {paymentMethod !== 'SPLIT' && (
+                <>
+                  <div className="col-span-5">
+                    <div className="flex justify-between items-center mb-0.5">
+                      <label className="text-[10px] font-bold text-slate-700 dark:text-slate-300">
+                        Amount Paid
+                      </label>
+                      <div className="flex gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setAmountPaid(0)}
+                          title="Set Rs. 0 (Credit)"
+                          className="text-[9px] font-bold text-blue-600 bg-blue-50 hover:bg-blue-100 px-1 py-0.2 rounded border border-blue-200 transition cursor-pointer dark:bg-blue-950/40 dark:border-blue-800 dark:text-blue-300"
+                        >
+                          0
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setAmountPaid(total)}
+                          title={`Full Rs. ${total.toLocaleString()}`}
+                          className="text-[9px] font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 px-1 py-0.2 rounded border border-emerald-200 transition cursor-pointer dark:bg-emerald-950/40 dark:border-emerald-800 dark:text-emerald-300"
+                        >
+                          Full
+                        </button>
+                      </div>
+                    </div>
+                    <input
+                      id="pos-amount-paid"
+                      type="number"
+                      min={0}
+                      value={amountPaid === '' ? '' : amountPaid}
+                      onFocus={(e) => e.target.select()}
+                      onChange={(e) => setAmountPaid(e.target.value === '' ? '' : Math.max(0, parseFloat(e.target.value) || 0))}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleCompleteSale();
+                        } else if (e.key === 'ArrowUp') {
+                          e.preventDefault();
+                          if (cart.length > 0) {
+                            focusField(`pos-cart-qty-${cart[cart.length - 1].product_id}`, true);
+                          } else {
+                            focusField('pos-product-search', true);
+                          }
+                        }
+                      }}
+                      placeholder={total > 0 ? `${total}` : '0'}
+                      className="w-full text-right font-black text-xs rounded-lg py-1.5 px-2 border border-slate-300 bg-white focus:ring-1 focus:ring-blue-500 font-mono dark:bg-[#161925] dark:border-[#2D3349] dark:text-white"
+                    />
+                  </div>
+
+                  {paymentMethod === 'CASH' && amountPaid !== '' && Number(amountPaid) > total && (
+                    <div className="col-span-12 flex items-center justify-between bg-emerald-50 border border-emerald-200 text-emerald-800 px-2 py-0.5 rounded text-[11px] font-bold dark:bg-emerald-950/40 dark:border-emerald-800 dark:text-emerald-300">
+                      <span>Change Return:</span>
+                      <span className="font-mono text-xs text-emerald-700 dark:text-emerald-400">
+                        Rs. {(Number(amountPaid) - total).toLocaleString()}
+                      </span>
+                    </div>
+                  )}
+                  {amountPaid !== '' && Number(amountPaid) < total && (
+                    <div className="col-span-12 flex items-center justify-between bg-amber-50 border border-amber-200 text-amber-800 px-2 py-0.5 rounded text-[11px] font-bold dark:bg-amber-950/40 dark:border-amber-800 dark:text-amber-300">
+                      <span>Remaining Due:</span>
+                      <span className="font-mono text-xs text-amber-700 dark:text-amber-400">
+                        Rs. {(total - Number(amountPaid)).toLocaleString()}
+                      </span>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+
+            {/* Bank Account Dropdown for BANK method */}
+            {paymentMethod === 'BANK' && (
+              <div className="flex items-center gap-2">
+                <span className="text-[10px] font-bold text-slate-600 shrink-0 dark:text-slate-400">Bank *</span>
+                <select
+                  id="pos-bank-select"
+                  value={selectedBankAccountId}
+                  onChange={(e) => setSelectedBankAccountId(e.target.value)}
+                  className="w-full text-xs font-bold rounded-lg py-1 px-2 border border-slate-300 bg-white focus:ring-1 focus:ring-blue-500 cursor-pointer dark:bg-[#161925] dark:border-[#2D3349] dark:text-white"
+                  required
+                >
+                  <option value="">-- Select Bank Account --</option>
+                  {bankAccounts.map((acc: any) => (
+                    <option key={acc.id} value={acc.id}>
+                      {acc.bank_name} — {acc.account_title || acc.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {/* 1-Line Slim Target Supplier Picker Card for DIRECT_TO_SUPPLIER method */}
+            {paymentMethod === 'DIRECT_TO_SUPPLIER' && (() => {
+              const chosenSupplier = suppliers.find((s: any) => s.id === selectedSupplierId);
+              return (
+                <button
+                  id="pos-supplier-picker-btn"
+                  type="button"
+                  onClick={() => setIsSupplierPickerOpen(true)}
+                  className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-indigo-300 bg-indigo-50/80 hover:bg-indigo-100/70 text-left transition cursor-pointer dark:bg-indigo-950/30 dark:border-indigo-700/60 dark:hover:bg-indigo-950/50"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[10px] font-bold text-indigo-800 dark:text-indigo-300 leading-tight">
+                      Supplier{chosenSupplier ? ` • Payable: Rs. ${Number(chosenSupplier.outstanding_payable || 0).toLocaleString()}` : ' *'}
+                    </div>
+                    <div className={`text-xs font-bold truncate ${chosenSupplier ? 'text-slate-900 dark:text-white' : 'text-indigo-500 dark:text-indigo-400'}`}>
+                      {chosenSupplier
+                        ? `${chosenSupplier.name}${chosenSupplier.city ? ` (${chosenSupplier.city})` : ''}`
+                        : 'Choose Target Supplier...'}
+                    </div>
+                  </div>
+                  <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded bg-white text-indigo-700 border border-indigo-200 dark:bg-[#161925] dark:border-indigo-700 dark:text-indigo-200 shrink-0">
+                    <Search className="w-3 h-3" />
+                    {chosenSupplier ? 'Change' : 'Select'}
+                  </span>
+                </button>
+              );
+            })()}
 
           {/* Split Payment Dedicated Section */}
           {paymentMethod === 'SPLIT' && (
@@ -1751,9 +1842,18 @@ className={`w-20 text-right text-xs font-bold rounded py-0.5 px-2 ${
               )}
             </div>
           )}
+          </div>
 
-          {/* Slip Type Options */}
-          <div className="p-1.5 bg-slate-100/80 border border-slate-200 rounded-lg dark:bg-[#0c101c] dark:border-[#23283B]">
+          {/* Pinned Bottom Totals + Slip Mode + Primary Actions */}
+          <div className="px-3 pb-2.5 pt-1.5 border-t border-slate-200 bg-white shrink-0 flex flex-col gap-1.5 dark:bg-[#0c101c] dark:border-[#1e2235]">
+            <div className="flex justify-between items-center">
+              <span className="text-xs text-slate-800 font-bold dark:text-white">
+                {appliedCredit > 0 ? 'Net Payable' : 'Grand Total'}
+              </span>
+              <span className="text-base text-blue-600 font-black font-mono dark:text-sky-400">Rs. {total.toLocaleString()}</span>
+            </div>
+
+            {/* Slip Type Options */}
             <div className="grid grid-cols-2 gap-1">
               <button
                 type="button"
@@ -1780,29 +1880,29 @@ className={`w-20 text-right text-xs font-bold rounded py-0.5 px-2 ${
                 <span>Duplicate (2 Slips)</span>
               </button>
             </div>
-          </div>
 
-          <div className="grid grid-cols-3 gap-2 mt-1">
-            <button
-              type="button"
-              onClick={handleHoldBill}
-              disabled={cart.length === 0 || createHeldOrderMutation.isPending}
-              className="col-span-1 py-2.5 bg-amber-100 hover:bg-amber-200 text-amber-950 font-bold rounded-xl text-xs transition border border-amber-300 flex items-center justify-center gap-1.5 disabled:opacity-40 cursor-pointer shadow-2xs dark:bg-amber-950/40 dark:hover:bg-amber-900/60 dark:text-amber-300 dark:border-amber-800/60"
-              title="Hold current cart and clear screen for next customer (Alt + H / F8)"
-            >
-              <PauseCircle className="w-3.5 h-3.5 text-amber-800 dark:text-amber-400" />
-              <span>Hold Bill</span>
-            </button>
+            <div className="grid grid-cols-3 gap-2">
+              <button
+                type="button"
+                onClick={handleHoldBill}
+                disabled={cart.length === 0 || createHeldOrderMutation.isPending}
+                className="col-span-1 py-2 bg-amber-100 hover:bg-amber-200 text-amber-950 font-bold rounded-xl text-xs transition border border-amber-300 flex items-center justify-center gap-1.5 disabled:opacity-40 cursor-pointer shadow-2xs dark:bg-amber-950/40 dark:hover:bg-amber-900/60 dark:text-amber-300 dark:border-amber-800/60"
+                title="Hold current cart and clear screen for next customer (Alt + H / F8)"
+              >
+                <PauseCircle className="w-3.5 h-3.5 text-amber-800 dark:text-amber-400" />
+                <span>Hold Bill</span>
+              </button>
 
-            <button
-              type="button"
-              onClick={handleCompleteSale}
-              disabled={!isCartValid || checkoutMutation.isPending}
-              className="col-span-2 py-2.5 bg-gradient-to-r from-amber-400 via-amber-500 to-amber-600 hover:from-amber-500 hover:to-amber-700 disabled:opacity-40 disabled:cursor-not-allowed text-slate-950 font-bold rounded-xl text-sm transition-all shadow-md shadow-amber-500/20 active:scale-[0.98] flex justify-center items-center gap-2 cursor-pointer dark:from-amber-500 dark:to-amber-600 dark:text-slate-950"
-              title="Complete Sale & Print Thermal Receipt (Ctrl + Enter / F9)"
-            >
-              {checkoutMutation.isPending ? 'Processing POS Sale...' : 'Complete POS Sale'}
-            </button>
+              <button
+                type="button"
+                onClick={handleCompleteSale}
+                disabled={!isCartValid || checkoutMutation.isPending}
+                className="col-span-2 py-2 bg-gradient-to-r from-amber-400 via-amber-500 to-amber-600 hover:from-amber-500 hover:to-amber-700 disabled:opacity-40 disabled:cursor-not-allowed text-slate-950 font-bold rounded-xl text-sm transition-all shadow-md shadow-amber-500/20 active:scale-[0.98] flex justify-center items-center gap-2 cursor-pointer dark:from-amber-500 dark:to-amber-600 dark:text-slate-950"
+                title="Complete Sale & Print Thermal Receipt (Ctrl + Enter / F9)"
+              >
+                {checkoutMutation.isPending ? 'Processing POS Sale...' : 'Complete POS Sale'}
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -1843,6 +1943,15 @@ className={`w-20 text-right text-xs font-bold rounded py-0.5 px-2 ${
         itemsCount={cart.length}
         totalAmount={total}
         isPending={createHeldOrderMutation.isPending}
+      />
+
+      {/* Searchable Target Supplier Picker Modal (Direct to Supplier) */}
+      <SupplierPickerModal
+        isOpen={isSupplierPickerOpen}
+        onClose={() => setIsSupplierPickerOpen(false)}
+        suppliers={suppliers}
+        selectedSupplierId={selectedSupplierId}
+        onSelect={(supplier) => setSelectedSupplierId(supplier.id)}
       />
 
       </div>

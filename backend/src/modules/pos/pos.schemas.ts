@@ -25,6 +25,7 @@ export const checkoutSchema = z.object({
   amount_paid: z.number().optional(),
   payment_method: z.string().optional().default('CASH'),
   bank_account_id: z.string().uuid().optional().nullable(),
+  supplier_id: z.string().uuid().optional().nullable(),
   split_cash_amount: z.number().min(0).optional(),
   split_bank_amount: z.number().min(0).optional(),
   offline_id: z.string().max(100).optional().nullable(),
@@ -48,6 +49,7 @@ export const createHeldOrderSchema = z.object({
   split_cash_amount: z.number().nullable().optional(),
   split_bank_amount: z.number().nullable().optional(),
   bank_account_id: z.string().uuid().optional().nullable().or(z.literal('')),
+  supplier_id: z.string().uuid().optional().nullable().or(z.literal('')),
   slip_mode: z.string().optional().default('SINGLE'),
 });
 

@@ -703,20 +703,22 @@ export async function createPurchaseInvoice(data: any, createdBy: string) {
 
     const discount = Math.round(Number(data.discount || 0) * 100) / 100;
     const delivery_charges = Math.round(Number(data.delivery_charges || 0) * 100) / 100;
-    const total_amount = Math.round((subtotal - discount) * 100) / 100;
+    const cartage_badana = Math.round(Number(data.cartage_badana || 0) * 100) / 100;
+    const total_amount = Math.max(0, Math.round((subtotal - discount + cartage_badana) * 100) / 100);
 
     const advanceApplied = Math.round(Number((data as any).advance_applied_amount || 0) * 100) / 100;
     const initialPaidAmount = advanceApplied;
     const invoiceStatus = initialPaidAmount >= total_amount ? 'PAID' : (initialPaidAmount > 0 ? 'PARTIAL' : 'UNPAID');
 
-    // Landed Cost Formula: Proportional freight burden allocated across purchased plastic
+    // Landed Cost Formula: Proportional freight & cartage/badana burden allocated across purchased plastic
     const totalInvoiceKg = sanitizedItems.reduce((sum: number, item: any) => sum + Number(item.quantity_kg || 0), 0);
-    const freightPerKg = totalInvoiceKg > 0 ? (delivery_charges / totalInvoiceKg) : 0;
+    const freightPerKg = totalInvoiceKg > 0 ? ((delivery_charges + cartage_badana) / totalInvoiceKg) : 0;
 
     // Phase 2: Severing the OPEX Double-Dip
     const initialBalanceDue = Math.round((total_amount - initialPaidAmount) * 100) / 100;
     const hasBalanceDue = await trx.schema.hasColumn('purchase_invoices', 'balance_due');
     const hasReturnsCol = await trx.schema.hasColumn('purchase_invoices', 'has_returns');
+    const hasCartageBadana = await trx.schema.hasColumn('purchase_invoices', 'cartage_badana');
 
     const invoicePayload: Record<string, any> = {
       supplier_id: data.supplier_id,
@@ -734,6 +736,9 @@ export async function createPurchaseInvoice(data: any, createdBy: string) {
       created_by: createdBy,
       expense_id: null,
     };
+    if (hasCartageBadana) {
+      invoicePayload.cartage_badana = cartage_badana;
+    }
     if (hasBalanceDue) {
       invoicePayload.balance_due = initialBalanceDue;
     }
@@ -886,10 +891,11 @@ export async function updatePurchaseInvoice(invoiceId: string, data: any, update
 
     const discount = Math.round(Number(data.discount || 0) * 100) / 100;
     const delivery_charges = Math.round(Number(data.delivery_charges || 0) * 100) / 100;
-    const total_amount = Math.max(0, Math.round((subtotal - discount) * 100) / 100);
+    const cartage_badana = Math.round(Number(data.cartage_badana || 0) * 100) / 100;
+    const total_amount = Math.max(0, Math.round((subtotal - discount + cartage_badana) * 100) / 100);
 
     const totalInvoiceKg = sanitizedItems.reduce((sum: number, item: any) => sum + Number(item.quantity_kg || 0), 0);
-    const freightPerKg = totalInvoiceKg > 0 ? (delivery_charges / totalInvoiceKg) : 0;
+    const freightPerKg = totalInvoiceKg > 0 ? ((delivery_charges + cartage_badana) / totalInvoiceKg) : 0;
 
     const hasBatchBuyPriceCol = await trx.schema.hasColumn('inventory_batches', 'batch_buy_price_per_kg');
     const hasInvTx = await trx.schema.hasTable('inventory_transactions');
@@ -1148,6 +1154,10 @@ export async function updatePurchaseInvoice(invoiceId: string, data: any, update
     const hasBalanceDue = await trx.schema.hasColumn('purchase_invoices', 'balance_due');
     if (hasBalanceDue) {
       updatePayload.balance_due = newBalanceDue;
+    }
+    const hasCartageBadana = await trx.schema.hasColumn('purchase_invoices', 'cartage_badana');
+    if (hasCartageBadana) {
+      updatePayload.cartage_badana = cartage_badana;
     }
 
     const [updatedInvoice] = await trx('purchase_invoices')
@@ -1500,6 +1510,7 @@ export async function updatePurchaseInvoiceStatus(
  * Includes items with base price, DC allocation, current landed cost, and product selling prices.
  */
 export async function getRecentPurchasesForStockUpdate(limit: number = 20) {
+  const hasCartageBadanaCol = await db.schema.hasColumn('purchase_invoices', 'cartage_badana');
   const purchases = await db('purchase_invoices as pi')
     .join('suppliers as s', 'pi.supplier_id', 's.id')
     .whereNull('pi.parent_invoice_id')
@@ -1516,6 +1527,7 @@ export async function getRecentPurchasesForStockUpdate(limit: number = 20) {
       'pi.discount',
       'pi.total_amount',
       'pi.delivery_charges',
+      ...(hasCartageBadanaCol ? ['pi.cartage_badana'] : []),
       'pi.expense_id',
       's.id as supplier_id',
       's.name as supplier_name'
@@ -1571,6 +1583,7 @@ export async function getRecentPurchasesForStockUpdate(limit: number = 20) {
     return {
       ...p,
       delivery_charges: Number(p.delivery_charges || 0),
+      cartage_badana: Number(p.cartage_badana || 0),
       subtotal: Number(p.subtotal || 0),
       total_amount: Number(p.total_amount || 0),
       total_kg,
@@ -1621,8 +1634,9 @@ export async function updateStockDcAndPrices(
     const newDeliveryCharges = payload.delivery_charges !== undefined
       ? Math.round(Number(payload.delivery_charges) * 100) / 100
       : Number(invoice.delivery_charges || 0);
+    const existingCartageBadana = Number(invoice.cartage_badana || 0);
 
-    const dcPerKg = totalKg > 0 ? (newDeliveryCharges / totalKg) : 0;
+    const dcPerKg = totalKg > 0 ? ((newDeliveryCharges + existingCartageBadana) / totalKg) : 0;
 
     // 1. Sever OPEX Bridge: Inbound freight is capitalized into inventory asset value, NOT in expenses.
     // If a legacy OPEX record exists, delete it so it does not double-dip in OPEX.

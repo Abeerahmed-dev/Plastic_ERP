@@ -5,8 +5,9 @@ import { restoreInventoryBucketsLifo } from '../invoices/invoices.repository';
 
 export { restoreInventoryBucketsLifo };
 
-import { NotFoundError } from '../../shared/errors';
+import { NotFoundError, ValidationError } from '../../shared/errors';
 import { estimateOverdraftCogs, getLatestMarketBatchPrice } from '../../shared/overdraftPricing';
+import { recordDirectToSupplierContraPayment } from '../payments/tripartite-contra.helper';
 
 export async function processPOSCheckout(
   userId: string,
@@ -24,6 +25,7 @@ export async function processPOSCheckout(
   options?: {
     offline_id?: string | null;
     offline_timestamp?: number | null;
+    supplier_id?: string | null;
   }
 ) {
   return await db.transaction(async (trx: Knex.Transaction) => {
@@ -332,13 +334,36 @@ export async function processPOSCheckout(
     const slipCharges = Math.max(0, Math.round(Number(slipChargesInput !== undefined ? slipChargesInput : 0) * 100) / 100);
     const totalAmount = Math.round((subtotal - effectiveDiscount + deliveryCharges + slipCharges) * 100) / 100;
 
-    const isSplit = String(paymentMethodInput || '').toUpperCase() === 'SPLIT';
-    const isBank = String(paymentMethodInput || '').toUpperCase() === 'BANK';
-    const effectivePaymentMethod = isSplit ? 'SPLIT' : (isBank ? 'BANK' : 'CASH');
+    const normalizedMethod = String(paymentMethodInput || '').toUpperCase();
+    const isSplit = normalizedMethod === 'SPLIT';
+    const isBank = normalizedMethod === 'BANK' || normalizedMethod === 'BANK_TRANSFER';
+    const isDirectToSupplier = normalizedMethod === 'DIRECT_TO_SUPPLIER';
+    const effectivePaymentMethod = isSplit
+      ? 'SPLIT'
+      : isDirectToSupplier
+        ? 'DIRECT_TO_SUPPLIER'
+        : isBank
+          ? 'BANK'
+          : 'CASH';
+
+    let targetSupplierId: string | null = null;
+    let targetSupplierName = '';
+    if (isDirectToSupplier && totalAmount > 0) {
+      const candidateSupplierId = options?.supplier_id ? String(options.supplier_id).trim() : '';
+      if (!candidateSupplierId) {
+        throw new ValidationError('Target supplier is required for Direct to Supplier payment');
+      }
+      const supplierRow = await trx('suppliers').where({ id: candidateSupplierId }).first();
+      if (!supplierRow) {
+        throw new ValidationError('Selected target supplier not found');
+      }
+      targetSupplierId = supplierRow.id;
+      targetSupplierName = supplierRow.name || '';
+    }
 
     let targetBankId: string | null = null;
     let targetBankName = '';
-    if (isBank || isSplit) {
+    if (!isDirectToSupplier && (isBank || isSplit)) {
       if (bankAccountId) {
         targetBankId = bankAccountId;
       } else {
@@ -376,6 +401,11 @@ export async function processPOSCheckout(
       splitCashNet = Math.max(0, Math.round((splitCashTendered - changeReturned) * 100) / 100);
       splitBankNet = splitBankPortion;
       cashTendered = splitCashTendered;
+    } else if (isDirectToSupplier) {
+      cashTendered = (amountPaidInput !== undefined && amountPaidInput !== null) ? Number(amountPaidInput) : totalAmount;
+      effectiveAmountPaid = Math.min(cashTendered, totalAmount);
+      changeReturned = 0;
+      balanceDue = Math.max(0, Math.round((totalAmount - effectiveAmountPaid) * 100) / 100);
     } else {
       cashTendered = (amountPaidInput !== undefined && amountPaidInput !== null) ? Number(amountPaidInput) : totalAmount;
       changeReturned = Math.max(0, Math.round((cashTendered - totalAmount) * 100) / 100);
@@ -429,7 +459,9 @@ export async function processPOSCheckout(
           ? `POS Refund (${targetCustomer.name})`
           : isSplit
             ? `POS Sale (${targetCustomer.name}) [Split: Rs. ${splitCashNet} Cash + Rs. ${splitBankNet} Bank]`
-            : `POS Sale (${targetCustomer.name})`,
+            : isDirectToSupplier && targetSupplierName
+              ? `POS Sale (${targetCustomer.name}) [Direct to Supplier: ${targetSupplierName}]`
+              : `POS Sale (${targetCustomer.name})`,
         offline_id: options?.offline_id || null,
         offline_timestamp: options?.offline_timestamp ? Number(options.offline_timestamp) : null,
         created_by: userId,
@@ -440,8 +472,10 @@ export async function processPOSCheckout(
     (invoice as any).payment_method = effectivePaymentMethod;
     (invoice as any).bank_account_id = targetBankId;
     (invoice as any).bank_name = targetBankName;
+    (invoice as any).supplier_id = targetSupplierId;
+    (invoice as any).supplier_name = targetSupplierName;
     (invoice as any).balance_due = balanceDue;
-    (invoice as any).split_cash_amount = isSplit ? splitCashNet : (isBank ? 0 : effectiveAmountPaid);
+    (invoice as any).split_cash_amount = isSplit ? splitCashNet : ((isBank || isDirectToSupplier) ? 0 : effectiveAmountPaid);
     (invoice as any).split_bank_amount = isSplit ? splitBankNet : (isBank ? effectiveAmountPaid : 0);
     (invoice as any).delivery_charge = deliveryCharges;
     (invoice as any).delivery_charges = deliveryCharges;
@@ -576,6 +610,38 @@ export async function processPOSCheckout(
             });
           }
         }
+      } else if (isDirectToSupplier && targetSupplierId) {
+        const [pmt] = await trx('customer_payments').insert({
+          customer_id: targetCustomer.id,
+          invoice_id: invoice.id,
+          payment_number: `RCV-POS-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+          payment_date: new Date(),
+          amount: effectiveAmountPaid,
+          payment_method: 'DIRECT_TO_SUPPLIER',
+          payment_type: 'INVOICE_SETTLEMENT',
+          bank_account_id: null,
+          notes: `POS Direct to Supplier - ${targetSupplierName} (Invoice #${invoice.invoice_number})`,
+          cheque_status: 'CLEARED',
+          created_by: userId,
+        }).returning('*');
+
+        const hasAllocations = await trx.schema.hasTable('payment_allocations');
+        if (hasAllocations && pmt?.id) {
+          await trx('payment_allocations').insert({
+            payment_id: pmt.id,
+            invoice_id: invoice.id,
+            allocated_amount: effectiveAmountPaid,
+          });
+        }
+
+        // Mirror credit directly into supplier_payments; do NOT touch Cash Drawer or Bank balances
+        await recordDirectToSupplierContraPayment(trx, {
+          supplierId: targetSupplierId,
+          amount: effectiveAmountPaid,
+          paymentDate: new Date(),
+          notes: `Direct POS settlement from ${targetCustomer.name} (Invoice #${invoice.invoice_number})`,
+          userId,
+        });
       } else {
         await trx('customer_payments').insert({
           customer_id: targetCustomer.id,

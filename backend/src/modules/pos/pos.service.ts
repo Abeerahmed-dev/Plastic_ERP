@@ -29,6 +29,7 @@ export async function checkout(userId: string, data: CheckoutInput, userRole?: s
     {
       offline_id: data.offline_id || undefined,
       offline_timestamp: data.offline_timestamp || undefined,
+      supplier_id: data.supplier_id || undefined,
     }
   );
   return invoice;

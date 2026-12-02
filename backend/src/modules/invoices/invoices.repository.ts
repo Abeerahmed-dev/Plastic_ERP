@@ -4,6 +4,10 @@ import { CreateInvoiceInput } from './invoices.schemas';
 import { estimateOverdraftCogs, getLatestMarketBatchPrice } from '../../shared/overdraftPricing';
 import { ValidationError, NotFoundError, ConflictError } from '../../shared/errors';
 import { generateCustomerCode } from '../customers/customers.repository';
+import {
+  recordDirectToSupplierContraPayment,
+  reverseDirectToSupplierContraPayments,
+} from '../payments/tripartite-contra.helper';
 
 export interface InvoiceRow {
   id: string;
@@ -359,76 +363,110 @@ export async function createInvoiceWithItems(
       payment_account_id: string;
       amount: number;
       isCashDrawer: boolean;
+      isDirectToSupplier: boolean;
       targetBankId: string | null;
       targetBankName: string;
+      targetSupplierId: string | null;
+      targetSupplierName: string;
       effectivePaymentMethod: string;
     }> = [];
 
     if (isCashCustomer) {
-      // Normalize payment_splits array or fallback to single payment_account_id
-      let rawSplits: Array<{ payment_account_id: string | number; amount: number }> = [];
-      if (Array.isArray(input.payment_splits) && input.payment_splits.length > 0) {
-        rawSplits = input.payment_splits;
-      } else if (input.payment_account_id && String(input.payment_account_id).trim() !== '') {
-        rawSplits = [{
-          payment_account_id: input.payment_account_id,
-          amount: total_amount,
-        }];
-      }
+      const inputPaymentMethod = String(input.payment_method || '').toUpperCase();
+      const inputAccountId = String(input.payment_account_id || '').trim();
+      const isSingleDirectToSupplier =
+        !(Array.isArray(input.payment_splits) && input.payment_splits.length > 0) &&
+        (inputPaymentMethod === 'DIRECT_TO_SUPPLIER' || inputAccountId === 'DIRECT_TO_SUPPLIER');
 
-      if (rawSplits.length === 0) {
-        throw new ValidationError('Payment account is required for Cash customer');
-      }
-
-      let splitSum = 0;
-      for (const split of rawSplits) {
-        const rawAccountId = String(split.payment_account_id || '').trim();
-        const splitAmt = Math.round(Number(split.amount || 0) * 100) / 100;
-
-        if (!rawAccountId) {
-          throw new ValidationError('Valid payment account is required for each split entry');
+      if (isSingleDirectToSupplier) {
+        const supplierId = String((input as any).supplier_id || '').trim();
+        if (!supplierId) {
+          throw new ValidationError('Target supplier is required for Direct to Supplier payment');
         }
-        if (splitAmt <= 0 || isNaN(splitAmt)) {
-          throw new ValidationError('Split amount must be greater than 0');
+        const supplier = await trx('suppliers').where({ id: supplierId }).first();
+        if (!supplier) {
+          throw new ValidationError('Selected target supplier not found');
         }
-
-        splitSum = Math.round((splitSum + splitAmt) * 100) / 100;
-
-        const isCashDrawer =
-          rawAccountId === 'CASH_DRAWER' ||
-          rawAccountId === 'cash-drawer' ||
-          rawAccountId.toUpperCase() === 'CASH' ||
-          (rawSplits.length === 1 && String(input.payment_method || '').toUpperCase() === 'CASH');
-
-        let targetBankId: string | null = null;
-        let targetBankName = '';
-        let effectivePaymentMethod = 'CASH';
-
-        if (isCashDrawer) {
-          effectivePaymentMethod = 'CASH';
-          targetBankId = null;
-        } else {
-          const bankAcc = await trx('bank_accounts').where({ id: rawAccountId }).first();
-          if (!bankAcc) {
-            throw new ValidationError(`Selected payment account '${rawAccountId}' not found`);
-          }
-          targetBankId = bankAcc.id;
-          targetBankName = bankAcc.bank_name || '';
-          effectivePaymentMethod = 'BANK_TRANSFER';
-        }
-
         resolvedSplits.push({
-          payment_account_id: rawAccountId,
-          amount: splitAmt,
-          isCashDrawer,
-          targetBankId,
-          targetBankName,
-          effectivePaymentMethod,
+          payment_account_id: 'DIRECT_TO_SUPPLIER',
+          amount: total_amount,
+          isCashDrawer: false,
+          isDirectToSupplier: true,
+          targetBankId: null,
+          targetBankName: '',
+          targetSupplierId: supplier.id,
+          targetSupplierName: supplier.name || '',
+          effectivePaymentMethod: 'DIRECT_TO_SUPPLIER',
         });
-      }
+      } else {
+        // Normalize payment_splits array or fallback to single payment_account_id
+        let rawSplits: Array<{ payment_account_id: string | number; amount: number }> = [];
+        if (Array.isArray(input.payment_splits) && input.payment_splits.length > 0) {
+          rawSplits = input.payment_splits;
+        } else if (inputAccountId !== '') {
+          rawSplits = [{
+            payment_account_id: inputAccountId,
+            amount: total_amount,
+          }];
+        }
 
-      if (Math.abs(splitSum - total_amount) > 0.01) {
-        throw new ValidationError('Split payment total must equal the invoice Grand Total.');
+        if (rawSplits.length === 0) {
+          throw new ValidationError('Payment account is required for Cash customer');
+        }
+
+        let splitSum = 0;
+        for (const split of rawSplits) {
+          const rawAccountId = String(split.payment_account_id || '').trim();
+          const splitAmt = Math.round(Number(split.amount || 0) * 100) / 100;
+
+          if (!rawAccountId) {
+            throw new ValidationError('Valid payment account is required for each split entry');
+          }
+          if (splitAmt <= 0 || isNaN(splitAmt)) {
+            throw new ValidationError('Split amount must be greater than 0');
+          }
+
+          splitSum = Math.round((splitSum + splitAmt) * 100) / 100;
+
+          const isCashDrawer =
+            rawAccountId === 'CASH_DRAWER' ||
+            rawAccountId === 'cash-drawer' ||
+            rawAccountId.toUpperCase() === 'CASH' ||
+            (rawSplits.length === 1 && inputPaymentMethod === 'CASH');
+
+          let targetBankId: string | null = null;
+          let targetBankName = '';
+          let effectivePaymentMethod = 'CASH';
+
+          if (isCashDrawer) {
+            effectivePaymentMethod = 'CASH';
+            targetBankId = null;
+          } else {
+            const bankAcc = await trx('bank_accounts').where({ id: rawAccountId }).first();
+            if (!bankAcc) {
+              throw new ValidationError(`Selected payment account '${rawAccountId}' not found`);
+            }
+            targetBankId = bankAcc.id;
+            targetBankName = bankAcc.bank_name || '';
+            effectivePaymentMethod = 'BANK_TRANSFER';
+          }
+
+          resolvedSplits.push({
+            payment_account_id: rawAccountId,
+            amount: splitAmt,
+            isCashDrawer,
+            isDirectToSupplier: false,
+            targetBankId,
+            targetBankName,
+            targetSupplierId: null,
+            targetSupplierName: '',
+            effectivePaymentMethod,
+          });
+        }
+
+        if (Math.abs(splitSum - total_amount) > 0.01) {
+          throw new ValidationError('Split payment total must equal the invoice Grand Total.');
+        }
       }
     }
 
@@ -571,9 +609,11 @@ export async function createInvoiceWithItems(
             payment_method: split.effectivePaymentMethod,
             payment_type: 'INVOICE_SETTLEMENT',
             bank_account_id: split.targetBankId,
-            notes: split.isCashDrawer
-              ? (resolvedSplits.length > 1 ? `Cash Split Settlement (Invoice #${invoiceNumber})` : `Cash Settlement (Invoice #${invoiceNumber})`)
-              : (resolvedSplits.length > 1 ? `Bank Split Settlement - ${split.targetBankName} (Invoice #${invoiceNumber})` : `Bank Settlement - ${split.targetBankName} (Invoice #${invoiceNumber})`),
+            notes: split.isDirectToSupplier
+              ? `Direct to Supplier - ${split.targetSupplierName} (Invoice #${invoiceNumber})`
+              : split.isCashDrawer
+                ? (resolvedSplits.length > 1 ? `Cash Split Settlement (Invoice #${invoiceNumber})` : `Cash Settlement (Invoice #${invoiceNumber})`)
+                : (resolvedSplits.length > 1 ? `Bank Split Settlement - ${split.targetBankName} (Invoice #${invoiceNumber})` : `Bank Settlement - ${split.targetBankName} (Invoice #${invoiceNumber})`),
             cheque_status: 'CLEARED',
             created_by: userId || null,
           }).returning('*');
@@ -587,7 +627,17 @@ export async function createInvoiceWithItems(
             });
           }
 
-          if (!split.isCashDrawer && split.targetBankId) {
+          if (split.isDirectToSupplier && split.targetSupplierId) {
+            // Mirror directly to supplier_payments; do NOT touch cash_drawer_ledger or bank_accounts
+            const customerLabel = walkInCustomerName || customer.name || customerId;
+            await recordDirectToSupplierContraPayment(trx, {
+              supplierId: split.targetSupplierId,
+              amount: split.amount,
+              paymentDate: input.date || new Date().toISOString().split('T')[0],
+              notes: `Direct settlement from ${customerLabel} (Invoice #${invoiceNumber})`,
+              userId: userId || null,
+            });
+          } else if (!split.isCashDrawer && split.targetBankId) {
             // Increment bank account balance
             await trx('bank_accounts')
               .where('id', split.targetBankId)
@@ -1985,7 +2035,9 @@ export async function processOfflineSyncInvoices(
         const rawMethod = String(invPayload.payment_method || 'CASH').toUpperCase();
         const isSplit = rawMethod === 'SPLIT';
         const isBank = rawMethod === 'BANK' || rawMethod === 'BANK_TRANSFER';
+        const isDirectToSupplier = rawMethod === 'DIRECT_TO_SUPPLIER';
         const targetBankId: string | null = (isBank || isSplit) ? (invPayload.bank_account_id || null) : null;
+        const targetSupplierId: string | null = isDirectToSupplier ? (invPayload.supplier_id ? String(invPayload.supplier_id).trim() : null) : null;
 
         let paidAmount = Number(invPayload.paid_amount ?? invPayload.amount_paid ?? invoiceTotal);
         if (paidAmount > invoiceTotal && invoiceTotal >= 0) {
@@ -2135,6 +2187,43 @@ export async function processOfflineSyncInvoices(
                 });
               }
             }
+          } else if (isDirectToSupplier) {
+            const supplierRow = targetSupplierId
+              ? await trx('suppliers').where({ id: targetSupplierId }).first()
+              : null;
+            if (!supplierRow) {
+              throw new ValidationError('Valid target supplier is required for offline Direct to Supplier payment');
+            }
+            const [pmt] = await trx('customer_payments').insert({
+              customer_id: customerId,
+              invoice_id: savedInvoice.id,
+              payment_number: `RCV-${invoiceNumber}`,
+              payment_date: invoiceDate,
+              amount: paidAmount,
+              payment_method: 'DIRECT_TO_SUPPLIER',
+              payment_type: 'INVOICE_SETTLEMENT',
+              bank_account_id: null,
+              notes: `Direct to Supplier - ${supplierRow.name} (Invoice #${invoiceNumber})`,
+              cheque_status: 'CLEARED',
+              created_by: userId || null,
+            }).returning('*');
+
+            const hasAllocations = await trx.schema.hasTable('payment_allocations');
+            if (hasAllocations && pmt?.id) {
+              await trx('payment_allocations').insert({
+                payment_id: pmt.id,
+                invoice_id: savedInvoice.id,
+                allocated_amount: paidAmount,
+              });
+            }
+
+            await recordDirectToSupplierContraPayment(trx, {
+              supplierId: supplierRow.id,
+              amount: paidAmount,
+              paymentDate: invoiceDate,
+              notes: `Direct settlement from ${invPayload.walk_in_customer_name || 'Customer'} (Invoice #${invoiceNumber})`,
+              userId: userId || null,
+            });
           } else {
             await trx('customer_payments').insert({
               customer_id: customerId,
@@ -2447,7 +2536,12 @@ export async function voidInvoice(
           .delete();
       }
 
-      // 3. Delete linked customer_payments so Cash Drawer & Bank balances drop back by the exact split amounts
+      // 3. Reverse any mirrored CONTRA_CUSTOMER entries in supplier_payments for Direct to Supplier settlements
+      if (linkedPayments.some((p) => String(p.payment_method || '').toUpperCase() === 'DIRECT_TO_SUPPLIER')) {
+        await reverseDirectToSupplierContraPayments(trx, invoice.invoice_number);
+      }
+
+      // 4. Delete linked customer_payments so Cash Drawer & Bank balances drop back by the exact split amounts
       const linkedPaymentIds = linkedPayments.map((p) => p.id).filter(Boolean);
       if (linkedPaymentIds.length > 0) {
         if (hasAllocationsTable) {

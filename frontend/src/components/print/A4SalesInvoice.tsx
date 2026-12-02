@@ -76,6 +76,7 @@ export const A4SalesInvoice: React.FC<A4SalesInvoiceProps> = ({ data }) => {
   const subtotal = Number(data.subtotal ?? (data.total_amount + (data.discount || 0)));
   const discount = Number(data.discount || 0);
   const deliveryCharge = Number(data.delivery_charge || data.delivery_charges || 0);
+  const cartageBadana = Number(data.cartage_badana || 0);
   const slipCharges = Number(data.slip_charges || data.slipCharges || 0);
   const totalAmount = Number(data.total_amount || 0);
   const paidAmount = Number(data.paid_amount ?? data.amount_paid ?? 0);
@@ -547,10 +548,17 @@ export const A4SalesInvoice: React.FC<A4SalesInvoiceProps> = ({ data }) => {
             </div>
           )}
 
-          {deliveryCharge > 0 && (
+          {!isPurchase && deliveryCharge > 0 && (
             <div className="flex justify-between text-blue-700 font-semibold">
               <span>Delivery / Freight:</span>
               <span className="font-mono font-bold">+ Rs. {formatDecimal(deliveryCharge)}</span>
+            </div>
+          )}
+
+          {isPurchase && cartageBadana > 0 && (
+            <div className="flex justify-between text-blue-700 font-semibold">
+              <span>Cartage / Badana:</span>
+              <span className="font-mono font-bold">+ Rs. {formatDecimal(cartageBadana)}</span>
             </div>
           )}
 

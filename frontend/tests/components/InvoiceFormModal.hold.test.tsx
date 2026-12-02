@@ -3,6 +3,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { InvoiceFormModal } from '../../src/pages/Invoices/InvoiceFormModal';
 import * as customersService from '../../src/services/customers.service';
+import * as suppliersService from '../../src/services/suppliers.service';
+import { invoicesService } from '../../src/services/invoices.service';
 import { productsService } from '../../src/services/products.service';
 import { bankAccountsService } from '../../src/services/bank-accounts.service';
 import { posService } from '../../src/services/pos.service';
@@ -40,6 +42,19 @@ describe('InvoiceFormModal Cash Customer Hold Invoice', () => {
     ]);
     vi.spyOn(bankAccountsService, 'getBankAccounts').mockResolvedValue([]);
     vi.spyOn(posService, 'getHeldOrders').mockResolvedValue([]);
+    vi.spyOn(suppliersService, 'getSuppliers').mockResolvedValue({
+      data: [
+        {
+          id: 'sup-1',
+          code: 'SUP-0001',
+          name: 'Al-Rehman Polymers',
+          city: 'Lahore',
+          outstanding_payable: 75000,
+          is_active: true,
+        } as any,
+      ],
+      meta: { total: 1, page: 1, limit: 5000, totalPages: 1 },
+    });
   });
 
   it('enables and submits Hold Invoice immediately when typing a walk-in cash customer name after adding a product', async () => {
@@ -133,6 +148,50 @@ describe('InvoiceFormModal Cash Customer Hold Invoice', () => {
       customer_id: null,
       customer_name: 'Walk-In Customer',
       payment_method: 'CASH',
+    });
+  });
+
+  it('allows selecting Direct to Supplier (Tripartite) and submitting a Cash Invoice directly to a supplier', async () => {
+    const createInvoiceSpy = vi.spyOn(invoicesService, 'createInvoice').mockResolvedValue({
+      id: 'inv-dts-1',
+      invoice_number: 'INV-00099',
+      payment_method: 'DIRECT_TO_SUPPLIER',
+    } as any);
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <InvoiceFormModal isOpen={true} onClose={vi.fn()} onSuccess={vi.fn()} />
+      </QueryClientProvider>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Cash Invoice/i }));
+
+    const prodInput = screen.getByPlaceholderText('Select product...');
+    fireEvent.focus(prodInput);
+    fireEvent.click(await screen.findByRole('button', { name: /abid gold/i }));
+
+    const cashInput = screen.getByPlaceholderText('Search cash customer or type walk-in name...');
+    fireEvent.focus(cashInput);
+    fireEvent.change(cashInput, { target: { value: 'Tripartite Cash Buyer' } });
+
+    const paymentSelect = screen.getByLabelText(/Payment Account \/ Method/i);
+    fireEvent.change(paymentSelect, { target: { value: 'DIRECT_TO_SUPPLIER' } });
+
+    const searchInput = await screen.findByPlaceholderText(/Search supplier by name/i);
+    fireEvent.change(searchInput, { target: { value: 'Al-Rehman' } });
+    fireEvent.click(await screen.findByRole('button', { name: /Al-Rehman Polymers/i }));
+
+    fireEvent.click(screen.getByRole('button', { name: /Save and Print Invoice/i }));
+
+    await waitFor(() => {
+      expect(createInvoiceSpy).toHaveBeenCalledTimes(1);
+    });
+
+    expect(createInvoiceSpy.mock.calls[0][0]).toMatchObject({
+      walk_in_customer_name: 'Tripartite Cash Buyer',
+      payment_method: 'DIRECT_TO_SUPPLIER',
+      payment_account_id: 'DIRECT_TO_SUPPLIER',
+      supplier_id: 'sup-1',
     });
   });
 });

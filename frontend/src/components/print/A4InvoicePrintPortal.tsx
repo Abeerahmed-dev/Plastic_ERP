@@ -40,6 +40,7 @@ export function prepareInvoiceForPrint(invoice: any, allProducts: any[] = []): a
     customer_city: invoice.customer_city || invoice.customer?.city || invoice.city,
     transport: invoice.transport ?? null,
     slip_charges: invoice.slip_charges !== undefined ? Number(invoice.slip_charges) : 0,
+    cartage_badana: invoice.cartage_badana !== undefined ? Number(invoice.cartage_badana) : 0,
     delivery_charge:
       invoice.delivery_charge !== undefined
         ? Number(invoice.delivery_charge)

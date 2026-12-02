@@ -37,6 +37,10 @@ export const createInvoiceSchema = z
     transport: z.string().trim().optional().nullable(),
     payment_account_id: z.string().optional().nullable(),
     payment_method: z.string().optional().nullable(),
+    supplier_id: z
+      .preprocess((val) => (val === '' || val === null || val === undefined ? undefined : val), z.string().uuid('Invalid supplier ID').optional())
+      .optional()
+      .nullable(),
     payment_splits: z.array(paymentSplitSchema).optional().nullable(),
     offline_id: z.string().max(100).optional().nullable(),
     offline_timestamp: z.number().optional().nullable(),

@@ -55,6 +55,7 @@ export interface InvoiceDetailData {
   discount: number;
   delivery_charge?: number;
   delivery_charges?: number;
+  cartage_badana?: number;
   slip_charges?: number;
   total_amount: number;
   paid_amount: number;
@@ -131,10 +132,11 @@ export default function InvoiceDetailModal({ isOpen, onClose, invoice, type = 's
   const entityPhone = type === 'purchase' ? invoice.supplier_phone : invoice.customer_phone;
   const entityCity = type === 'purchase' ? invoice.supplier_city : invoice.customer_city;
 
-  const subtotal = Number(invoice.subtotal || invoice.total_amount + (invoice.discount || 0));
   const discount = Number(invoice.discount || 0);
   const deliveryCharge = type === 'purchase' ? 0 : Number(invoice.delivery_charge || 0);
+  const cartageBadana = type === 'purchase' ? Number(invoice.cartage_badana || 0) : 0;
   const slipCharges = type === 'purchase' ? 0 : Number(invoice.slip_charges || 0);
+  const subtotal = Number(invoice.subtotal ?? (invoice.total_amount + (invoice.discount || 0) - cartageBadana));
   const totalAmount = Number(invoice.total_amount || 0);
   const paidAmount = Number(invoice.paid_amount || invoice.amount_paid || 0);
 
@@ -550,6 +552,12 @@ export default function InvoiceDetailModal({ isOpen, onClose, invoice, type = 's
                 <div className="flex justify-between text-emerald-600">
                   <span>Discount:</span>
                   <span className="font-mono font-semibold">-{formatPKR(discount)}</span>
+                </div>
+              )}
+              {type === 'purchase' && cartageBadana > 0 && (
+                <div className="flex justify-between text-blue-600">
+                  <span>Cartage / Badana:</span>
+                  <span className="font-mono font-semibold">+{formatPKR(cartageBadana)}</span>
                 </div>
               )}
               {type !== 'purchase' && deliveryCharge > 0 && (

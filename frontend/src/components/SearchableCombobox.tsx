@@ -129,6 +129,14 @@ export function SearchableCombobox({
     }
   }, [isOpen]);
 
+  // Ensure autoFocus always focuses input and opens options dropdown reliably on mount
+  useEffect(() => {
+    if (autoFocus && !disabled) {
+      inputRef.current?.focus();
+      setIsOpen(true);
+    }
+  }, [autoFocus, disabled]);
+
   // Close dropdown if disabled
   useEffect(() => {
     if (disabled) {

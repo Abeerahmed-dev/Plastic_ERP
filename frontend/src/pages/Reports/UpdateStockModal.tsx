@@ -93,9 +93,10 @@ export const UpdateStockModal = ({ isOpen, onClose }: UpdateStockModalProps) => 
     return itemRows.reduce((sum, item) => sum + (Number(item.quantity_kg) || 0), 0);
   }, [itemRows]);
 
-  // Calculate DC per KG
+  // Calculate total per-KG overhead (Delivery Charges + Cartage/Badana)
   const numDc = Number(deliveryCharges) || 0;
-  const dcPerKg = totalPurchaseKg > 0 ? Math.round((numDc / totalPurchaseKg) * 100) / 100 : 0;
+  const cartageBadana = Number(selectedPurchase?.cartage_badana || 0);
+  const dcPerKg = totalPurchaseKg > 0 ? Math.round(((numDc + cartageBadana) / totalPurchaseKg) * 100) / 100 : 0;
 
   // Handle single item selling price change
   const handleSellingPriceChange = (productId: string, val: string) => {
@@ -262,8 +263,14 @@ export const UpdateStockModal = ({ isOpen, onClose }: UpdateStockModalProps) => 
                       <span>Shipment Total Weight:</span>
                       <span className="font-bold font-mono text-slate-800 dark:text-slate-100">{totalPurchaseKg.toLocaleString()} KG</span>
                     </div>
+                    {cartageBadana > 0 && (
+                      <div className="flex justify-between text-xs text-emerald-700 dark:text-emerald-400">
+                        <span>Cartage / Badana (from Bill):</span>
+                        <span className="font-bold font-mono">+ Rs. {cartageBadana.toLocaleString()}</span>
+                      </div>
+                    )}
                     <div className="flex justify-between text-sm font-bold text-amber-900 dark:text-amber-300 pt-1 border-t border-slate-100 dark:border-[#23283B]">
-                      <span>Calculated DC / KG:</span>
+                      <span>{cartageBadana > 0 ? 'Calculated Cost / KG:' : 'Calculated DC / KG:'}</span>
                       <span className="font-mono text-emerald-700 dark:text-emerald-400 text-base">
                         + Rs. {dcPerKg.toFixed(2)} <span className="text-xs font-normal text-slate-500 dark:text-slate-400">/ KG</span>
                       </span>
