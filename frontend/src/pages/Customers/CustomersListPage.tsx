@@ -20,10 +20,11 @@ function formatRs(n: number | string) {
 
 export default function CustomersListPage() {
   const { user, hasPermission } = useAuthStore();
-  const userRole = (user?.role || '').toUpperCase();
+  const userRole = (user?.roleName || user?.role || '').toUpperCase();
   const isCashier = userRole === 'CASHIER';
   const canWrite = !isCashier && (userRole === 'OWNER' || userRole === 'ADMIN' || hasPermission('customers:write'));
   const canDelete = !isCashier && (userRole === 'OWNER' || userRole === 'ADMIN' || hasPermission('customers:delete'));
+  const canCreate = canWrite || isCashier;
   const qc = useQueryClient();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -152,9 +153,20 @@ export default function CustomersListPage() {
 
   const filteredTableRows = customers;
 
-  const openCreate = () => { setEditTarget(undefined); setModalOpen(true); };
-  const openEdit = (c: Customer) => { setEditTarget(c); setModalOpen(true); };
-  const closeModal = () => { setModalOpen(false); setEditTarget(undefined); };
+  const openCreate = () => {
+    setEditTarget(undefined);
+    setModalOpen(true);
+  };
+  const openEdit = (c: Customer) => {
+    if (isCashier || !canWrite) return;
+    setEditTarget(c);
+    setModalOpen(true);
+  };
+  const closeModal = () => {
+    setModalOpen(false);
+    setEditTarget(undefined);
+  };
+  const canShowAddButton = canWrite || (canCreate && activeTab === 'CREDIT');
 
   return (
     <div className="min-h-screen bg-gray-50">
@@ -175,7 +187,7 @@ export default function CustomersListPage() {
             >
               <RefreshCw className="h-4 w-4" />
             </button>
-            {canWrite && (
+            {canShowAddButton && (
               <button
                 onClick={openCreate}
                 className="flex items-center gap-2 rounded-xl bg-gradient-to-r from-amber-400 via-amber-500 to-amber-600 hover:from-amber-500 hover:to-amber-700 px-4 py-2.5 text-sm font-bold text-slate-950 shadow-md shadow-amber-500/20 active:scale-95 transition cursor-pointer"

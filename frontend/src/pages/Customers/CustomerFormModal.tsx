@@ -6,6 +6,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { X, Loader2 } from 'lucide-react';
 import { createCustomer, updateCustomer } from '../../services/customers.service';
 import { Customer } from '../../types/customer.types';
+import { useAuthStore } from '../../store/auth.store';
 
 const schema = z.object({
   name: z.string().min(1, 'Name is required').max(150),
@@ -29,7 +30,9 @@ interface Props {
 }
 
 export default function CustomerFormModal({ customer, onClose }: Props) {
-  const isEdit = Boolean(customer);
+  const { user } = useAuthStore();
+  const isCashier = (user?.roleName || user?.role || '').toUpperCase() === 'CASHIER';
+  const isEdit = Boolean(customer) && !isCashier;
   const qc = useQueryClient();
   const [serverError, setServerError] = useState('');
 
@@ -67,10 +70,14 @@ export default function CustomerFormModal({ customer, onClose }: Props) {
   const openingAdvance = Number(watch('opening_advance') || 0);
 
   const mutation = useMutation({
-    mutationFn: (data: FormData) =>
-      isEdit
-        ? updateCustomer(customer!.id, data as any)
-        : createCustomer(data as any),
+    mutationFn: (data: FormData) => {
+      const normalized: FormData = isCashier
+        ? { ...data, customer_type: 'CREDIT' }
+        : data;
+      return isEdit
+        ? updateCustomer(customer!.id, normalized as any)
+        : createCustomer(normalized as any);
+    },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['customers'] });
       qc.invalidateQueries({ queryKey: ['customer'] });
@@ -126,12 +133,17 @@ export default function CustomerFormModal({ customer, onClose }: Props) {
                 {errors.name && <p className="mt-1 text-xs text-red-600">{errors.name.message}</p>}
               </div>
               <div>
-                <label className="mb-1.5 block text-sm font-medium text-gray-700">
+                <label htmlFor="customer-form-type" className="mb-1.5 block text-sm font-medium text-gray-700">
                   Customer Type
                 </label>
-                <select {...register('customer_type')} className={inputCls(false)}>
+                <select
+                  id="customer-form-type"
+                  {...register('customer_type')}
+                  disabled={isCashier}
+                  className={`${inputCls(false)} ${isCashier ? 'bg-slate-100 text-slate-700 cursor-not-allowed' : ''}`}
+                >
                   <option value="CREDIT">Credit Account (Udhaar)</option>
-                  <option value="CASH">Walk-in Cash Entity</option>
+                  {!isCashier && <option value="CASH">Walk-in Cash Entity</option>}
                 </select>
               </div>
             </div>
@@ -187,10 +199,11 @@ export default function CustomerFormModal({ customer, onClose }: Props) {
             ) : (
               <div className="grid grid-cols-2 gap-4 p-3 bg-slate-50/80 rounded-xl border border-slate-200">
                 <div>
-                  <label className="mb-1.5 block text-sm font-medium text-gray-700">
+                  <label htmlFor="customer-opening-balance" className="mb-1.5 block text-sm font-medium text-gray-700">
                     Opening Balance (Rs.)
                   </label>
                   <input
+                    id="customer-opening-balance"
                     type="number"
                     step="any"
                     {...register('opening_balance')}
@@ -205,10 +218,11 @@ export default function CustomerFormModal({ customer, onClose }: Props) {
                 </div>
 
                 <div>
-                  <label className="mb-1.5 block text-sm font-medium text-gray-700">
+                  <label htmlFor="customer-opening-advance" className="mb-1.5 block text-sm font-medium text-gray-700">
                     Opening Advance (Rs.)
                   </label>
                   <input
+                    id="customer-opening-advance"
                     type="number"
                     step="any"
                     {...register('opening_advance')}

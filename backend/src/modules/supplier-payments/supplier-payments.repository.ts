@@ -780,3 +780,21 @@ export async function clearSupplierCheque(paymentId: string): Promise<boolean> {
 
   return updated > 0;
 }
+
+/**
+ * Automatically clears any pending Issued Supplier Post-Dated Cheques whose
+ * cheque_due_date (or payment_date fallback) is on or before today's local date.
+ */
+export async function autoClearDueSupplierPdcs(asOfDate?: string): Promise<number> {
+  const todayStr = asOfDate || new Date().toLocaleDateString('en-CA');
+  const updated = await db('supplier_payments')
+    .whereIn('payment_method', ['Cheque', 'CHEQUE', 'PDC', 'POST_DATED_CHEQUE'])
+    .andWhere('cheque_status', 'PENDING')
+    .andWhereRaw('COALESCE(cheque_due_date, payment_date)::date <= ?::date', [todayStr])
+    .update({
+      cheque_status: 'CLEARED',
+      updated_at: db.fn.now(),
+    });
+
+  return Number(updated || 0);
+}

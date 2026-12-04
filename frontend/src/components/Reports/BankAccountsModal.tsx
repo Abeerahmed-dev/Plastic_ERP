@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { X, Building2, Plus, Edit2, Loader2, DollarSign, CreditCard, ShieldCheck, ArrowRight, ArrowRightLeft } from 'lucide-react';
+import { X, Building2, Plus, Edit2, Trash2, Loader2, DollarSign, CreditCard, ShieldCheck, ArrowRight, ArrowRightLeft } from 'lucide-react';
 import { bankAccountsService } from '../../services/bank-accounts.service';
 import { BankAccount } from '../../types/bank-account.types';
 import { BankAccountDetailView } from './BankAccountDetailView';
@@ -60,6 +60,24 @@ export const BankAccountsModal = ({ isOpen, onClose }: BankAccountsModalProps) =
       queryClient.invalidateQueries({ queryKey: ['reports'] });
       erpSyncBus.emit('bank-account');
       resetForm();
+    },
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: (id: string) => bankAccountsService.deleteBankAccount(id),
+    onSuccess: (_data, deletedId) => {
+      queryClient.invalidateQueries({ queryKey: ['bank-accounts'] });
+      queryClient.invalidateQueries({ queryKey: ['bankAccounts'] });
+      queryClient.invalidateQueries({ queryKey: ['liquidityLedger'] });
+      queryClient.invalidateQueries({ queryKey: ['reports'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
+      erpSyncBus.emit('bank-account');
+      if (editingAccount?.id === deletedId) {
+        resetForm();
+      }
+    },
+    onError: (err: any) => {
+      alert(err?.response?.data?.message || err?.message || 'Failed to delete bank account');
     },
   });
 
@@ -338,17 +356,33 @@ export const BankAccountsModal = ({ isOpen, onClose }: BankAccountsModalProps) =
                       </h4>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleOpenEdit(acc);
-                      }}
-                      className="text-slate-400 hover:text-blue-600 p-1.5 rounded-lg hover:bg-blue-50 transition"
-                      title="Edit bank account details"
-                    >
-                      <Edit2 className="w-4 h-4" />
-                    </button>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleOpenEdit(acc);
+                        }}
+                        className="text-slate-400 hover:text-blue-600 p-1.5 rounded-lg hover:bg-blue-50 transition"
+                        title="Edit bank account details"
+                      >
+                        <Edit2 className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={deleteMutation.isPending}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (window.confirm(`Delete bank account "${acc.account_title}" (${acc.bank_name})?`)) {
+                            deleteMutation.mutate(acc.id);
+                          }
+                        }}
+                        className="text-slate-400 hover:text-red-600 p-1.5 rounded-lg hover:bg-red-50 transition disabled:opacity-50"
+                        title="Delete bank account"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
                   </div>
 
                   <div className="space-y-1 bg-slate-50 p-3 rounded-xl border border-slate-100 font-mono text-xs text-slate-600 dark:bg-[#0F111A] dark:border-[#23283B] dark:text-slate-300">

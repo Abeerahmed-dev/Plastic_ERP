@@ -1091,6 +1091,9 @@ export async function getPdcReport() {
 }
 
 export async function getIssuedPdcReport() {
+  const { autoClearDueSupplierPdcs } = await import('../supplier-payments/supplier-payments.repository');
+  await autoClearDueSupplierPdcs();
+
   const supplierPdcs = await db('supplier_payments as sp')
     .join('suppliers as s', 'sp.supplier_id', 's.id')
     .leftJoin('purchase_invoices as pi', 'sp.purchase_invoice_id', 'pi.id')

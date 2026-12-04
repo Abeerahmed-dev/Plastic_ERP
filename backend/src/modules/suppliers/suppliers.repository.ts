@@ -1,6 +1,7 @@
 import type { Knex } from 'knex';
 import db from '../../db/knex';
 import { CreateSupplierInput, UpdateSupplierInput, SupplierQuery } from './suppliers.schemas';
+import { autoClearDueSupplierPdcs } from '../supplier-payments/supplier-payments.repository';
 
 export interface SupplierRow {
   id: string;
@@ -91,6 +92,10 @@ export async function computeSupplierNetBalance(
   supplierId: string,
   trx: Knex.Transaction | Knex = db,
 ): Promise<SupplierBalanceDetails> {
+  if (trx === db) {
+    await autoClearDueSupplierPdcs();
+  }
+
   const supplier = await trx('suppliers')
     .where({ id: supplierId })
     .select('opening_payable')
