@@ -28,14 +28,15 @@ import { DateInput } from '../../components/DateInput';
 import { compareProducts, groupProductsByFamily, formatSizeOnly } from '../../utils/productSorting';
 import { invalidateSalesInvoiceQueries, invalidateSupplierPaymentQueries } from '../../utils/querySync';
 import { erpSyncBus } from '../../utils/erpSyncBus';
+import { getProductUnit, isWholeNumberQty } from '../../utils/productUnit';
 
 const itemSchema = z.object({
   product_id: z.string().min(1, 'Product is required'),
   selected_family_name: z.string().min(1, 'Product is required'),
   selected_variant_id: z.string().min(1, 'Size / Variant is compulsory'),
   bags_input: z.union([z.string(), z.number()]).optional(),
-  quantity: z.coerce.number().min(0.01, 'Quantity (KG) must be greater than 0'),
-  unit_price: z.coerce.number().min(0, 'Price / KG cannot be negative'),
+  quantity: z.coerce.number().min(0.01, 'Quantity must be greater than 0'),
+  unit_price: z.coerce.number().min(0, 'Unit price cannot be negative'),
   total: z.union([z.string(), z.number()]).optional(),
   total_price: z.union([z.string(), z.number()]).optional(),
 });
@@ -179,10 +180,11 @@ export const InvoiceFormModal = ({ isOpen = true, onClose, onSuccess, initialHel
   const totalBags = Math.round(
     (items || []).reduce((sum, item) => {
       if (!item.product_id && !item.selected_variant_id) return sum;
+      const prod = products.find((p) => p.id === (item.product_id || item.selected_variant_id));
+      if (prod && getProductUnit(prod) === 'PCS') return sum;
       const bagsVal = item.bags_input !== undefined && item.bags_input !== '' && !isNaN(Number(item.bags_input))
         ? Number(item.bags_input)
         : (() => {
-            const prod = products.find((p) => p.id === (item.product_id || item.selected_variant_id));
             const stdWeight = Number(prod?.bag_weight_kg || 25);
             return stdWeight > 0 ? Number(item.quantity || 0) / stdWeight : 0;
           })();
@@ -302,10 +304,19 @@ export const InvoiceFormModal = ({ isOpen = true, onClose, onSuccess, initialHel
   const handleProductChange = (index: number, productId: string) => {
     const product = products.find(p => p.id === productId);
     if (product) {
-      const stdWeight = Number(product.bag_weight_kg || 25);
       const unitPrice = Number(product.sale_price || 0);
       setValue(`items.${index}.unit_price`, unitPrice);
 
+      if (getProductUnit(product) === 'PCS') {
+        setValue(`items.${index}.bags_input`, '');
+        setValue(`items.${index}.quantity`, 1);
+        const lineTotal = Math.round(1 * unitPrice * 100) / 100;
+        setValue(`items.${index}.total`, lineTotal);
+        setValue(`items.${index}.total_price`, lineTotal);
+        return;
+      }
+
+      const stdWeight = Number(product.bag_weight_kg || 25);
       const currentBags = items[index]?.bags_input;
       let requestedKg = stdWeight;
       if (currentBags !== undefined && currentBags !== '' && Number(currentBags) > 0) {
@@ -325,6 +336,7 @@ export const InvoiceFormModal = ({ isOpen = true, onClose, onSuccess, initialHel
     const numBags = Number(val) || 0;
     const selectedProdId = items[index]?.product_id || items[index]?.selected_variant_id || '';
     const selectedProd = products.find(p => p.id === selectedProdId);
+    if (selectedProd && getProductUnit(selectedProd) === 'PCS') return;
     const stdWeight = selectedProd && selectedProd.bag_weight_kg ? Number(selectedProd.bag_weight_kg) : 25;
     const unitPrice = Number(items[index]?.unit_price || 0);
 
@@ -347,7 +359,7 @@ export const InvoiceFormModal = ({ isOpen = true, onClose, onSuccess, initialHel
       const unitPrice = Number(items[index]?.unit_price || 0);
       const stdWeight = Number(selectedProd?.bag_weight_kg || 25);
 
-      if (stdWeight > 0) {
+      if ((!selectedProd || getProductUnit(selectedProd) !== 'PCS') && stdWeight > 0) {
         setValue(`items.${index}.bags_input`, Number((enteredQty / stdWeight).toFixed(2)));
       }
 
@@ -613,6 +625,7 @@ export const InvoiceFormModal = ({ isOpen = true, onClose, onSuccess, initialHel
           selected_family_name: i.selected_family_name,
           selected_variant_id: i.selected_variant_id,
           bags_input: i.bags_input,
+          selected_unit: prod ? getProductUnit(prod) : 'KG',
           quantity: Number(i.quantity) || 0,
           unit_price: Number(i.unit_price) || 0,
           total: Number(i.total) || (Number(i.quantity || 0) * Number(i.unit_price || 0)),
@@ -716,6 +729,9 @@ export const InvoiceFormModal = ({ isOpen = true, onClose, onSuccess, initialHel
       payment_splits: cleanData.payment_splits,
       supplier_id: cleanData.supplier_id || null,
       supplier_name: cleanData.supplier_id ? (suppliers.find((s: any) => s.id === cleanData.supplier_id)?.name || undefined) : undefined,
+      supplier_city: cleanData.supplier_id ? (suppliers.find((s: any) => s.id === cleanData.supplier_id)?.city || null) : null,
+      counterparty_name: cleanData.supplier_id ? (suppliers.find((s: any) => s.id === cleanData.supplier_id)?.name || undefined) : undefined,
+      counterparty_city: cleanData.supplier_id ? (suppliers.find((s: any) => s.id === cleanData.supplier_id)?.city || null) : null,
       notes: cleanData.notes || null,
       created_by_name: user?.name || 'Staff',
       created_by_role: user?.roleName || user?.role || 'ADMIN',
@@ -775,6 +791,11 @@ export const InvoiceFormModal = ({ isOpen = true, onClose, onSuccess, initialHel
         customer_code: createdInvoice.customer_code || selectedCust?.code || (resolvedWalkIn ? 'WALK-IN' : undefined),
         customer_phone: createdInvoice.customer_phone || selectedCust?.phone,
         customer_city: createdInvoice.customer_city || selectedCust?.city,
+        supplier_id: createdInvoice.supplier_id ?? (paymentAccountId === 'DIRECT_TO_SUPPLIER' ? selectedSupplierId : null),
+        supplier_name: createdInvoice.supplier_name || (paymentAccountId === 'DIRECT_TO_SUPPLIER' ? suppliers.find((s: any) => s.id === selectedSupplierId)?.name : undefined),
+        supplier_city: createdInvoice.supplier_city ?? (paymentAccountId === 'DIRECT_TO_SUPPLIER' ? (suppliers.find((s: any) => s.id === selectedSupplierId)?.city || null) : null),
+        counterparty_name: createdInvoice.counterparty_name || createdInvoice.supplier_name || (paymentAccountId === 'DIRECT_TO_SUPPLIER' ? suppliers.find((s: any) => s.id === selectedSupplierId)?.name : undefined),
+        counterparty_city: createdInvoice.counterparty_city ?? createdInvoice.supplier_city ?? (paymentAccountId === 'DIRECT_TO_SUPPLIER' ? (suppliers.find((s: any) => s.id === selectedSupplierId)?.city || null) : null),
         transport: createdInvoice.transport ?? (watch('transport')?.trim() || null),
         type: 'sales',
       };
@@ -905,6 +926,14 @@ export const InvoiceFormModal = ({ isOpen = true, onClose, onSuccess, initialHel
         }
       }
 
+      for (const row of data.items) {
+        const prod = products.find((p) => p.id === row.product_id);
+        if (prod && getProductUnit(prod) === 'PCS' && !isWholeNumberQty(Number(row.quantity))) {
+          toast.error(`"${prod.name}" is sold in Pieces (PCS), so quantity must be a whole number.`);
+          return;
+        }
+      }
+
       const cleanSplits = isCashCustomer && isSplitPayment
         ? splitRows.map((r) => ({
           payment_account_id: r.payment_account_id,
@@ -953,7 +982,7 @@ export const InvoiceFormModal = ({ isOpen = true, onClose, onSuccess, initialHel
             product_id: i.product_id,
             size: resolvedSize,
             quantity: qty,
-            selected_unit: 'KG',
+            selected_unit: prod ? getProductUnit(prod) : 'KG',
             unit_price: unitPrice,
             total: totalPrice,
             total_price: totalPrice,
@@ -1234,8 +1263,8 @@ export const InvoiceFormModal = ({ isOpen = true, onClose, onSuccess, initialHel
                   <tr>
                     <th className="px-4 py-3 text-xs font-semibold text-slate-600 uppercase tracking-wider w-[28%]">Product</th>
                     <th className="px-4 py-3 text-xs font-semibold text-slate-600 uppercase tracking-wider w-[26%]">Size / Variant</th>
-                    <th className="px-4 py-3 text-xs font-semibold text-slate-600 uppercase tracking-wider w-28">QTY (KG)</th>
-                    <th className="px-4 py-3 text-xs font-semibold text-slate-600 uppercase tracking-wider w-32">PRICE / KG</th>
+                    <th className="px-4 py-3 text-xs font-semibold text-slate-600 uppercase tracking-wider w-28">QTY</th>
+                    <th className="px-4 py-3 text-xs font-semibold text-slate-600 uppercase tracking-wider w-32">RATE / UNIT</th>
                     <th className="px-4 py-3 text-xs font-semibold text-slate-600 uppercase tracking-wider w-36">TOTAL (PKR)</th>
                     <th className="px-4 py-3 w-10"></th>
                   </tr>
@@ -1255,6 +1284,7 @@ export const InvoiceFormModal = ({ isOpen = true, onClose, onSuccess, initialHel
                     const variantList = group ? [...group.variants].sort(compareProducts) : [];
                     const variantOptions: ComboboxOption[] = variantList.map((p) => {
                       const vStock = Number(p.total_stock_kg ?? p.current_stock ?? 0);
+                      const vUnit = getProductUnit(p);
                       const vBagWeight = Number(p.bag_weight_kg || 25);
                       const vBags = vBagWeight > 0 ? (vStock / vBagWeight).toFixed(1) : '0';
                       const isZero = vStock <= 0;
@@ -1262,8 +1292,10 @@ export const InvoiceFormModal = ({ isOpen = true, onClose, onSuccess, initialHel
                       return {
                         value: p.id,
                         label: sizeLabel,
-                        badge: isZero ? 'Out of Stock' : `${vStock.toLocaleString()} KG`,
-                        subLabel: `Stock: ${vStock.toLocaleString()} KG (${vBags} Bags) • Std: ${vBagWeight.toFixed(0)} KG/bag${p.code ? ` • ${p.code}` : ''}`,
+                        badge: isZero ? 'Out of Stock' : `${vStock.toLocaleString()} ${vUnit}`,
+                        subLabel: vUnit === 'PCS'
+                          ? `Stock: ${vStock.toLocaleString()} PCS • Unit: PCS${p.code ? ` • ${p.code}` : ''}`
+                          : `Stock: ${vStock.toLocaleString()} KG (${vBags} Bags) • Std: ${vBagWeight.toFixed(0)} KG/bag${p.code ? ` • ${p.code}` : ''}`,
                       };
                     });
 
@@ -1273,9 +1305,9 @@ export const InvoiceFormModal = ({ isOpen = true, onClose, onSuccess, initialHel
                       ? items[index]?.total
                       : (qty && price ? Math.round(qty * price * 100) / 100 : '');
 
+                    const rowUnit = selectedProd ? getProductUnit(selectedProd) : 'KG';
+                    const isRowPcs = rowUnit === 'PCS';
                     const available_stock = Number(selectedProd?.total_stock_kg ?? selectedProd?.current_stock ?? 0);
-                    const bagWeight = Number(selectedProd?.bag_weight_kg || 25);
-                    const availableBags = bagWeight > 0 ? (available_stock / bagWeight).toFixed(1) : '0';
                     const isOutOfStock = available_stock <= 0;
                     const isLowStock = !isOutOfStock && available_stock <= (Number(selectedProd?.low_stock_threshold) || 50);
                     const shortfall = selectedProdId ? Math.max(0, Math.round((qty - available_stock) * 100) / 100) : 0;
@@ -1353,7 +1385,7 @@ export const InvoiceFormModal = ({ isOpen = true, onClose, onSuccess, initialHel
                                       }`}
                                   />
                                   <span>
-                                    Available Stock: <strong>{available_stock.toLocaleString()} KG</strong>
+                                    Available Stock: <strong>{available_stock.toLocaleString()} {rowUnit}</strong>
                                   </span>
                                 </span>
                               </div>
@@ -1367,27 +1399,32 @@ export const InvoiceFormModal = ({ isOpen = true, onClose, onSuccess, initialHel
 
                         <td className="px-4 py-3 align-top min-w-[130px]">
                           <div className="flex flex-col">
-                            <input
-                              id={`item-${index}-quantity`}
-                              type="number"
-                              step="0.01"
-                              disabled={!selectedProdId}
-                              placeholder="0.00"
-                              value={items[index]?.quantity ?? ''}
-                              onChange={(e) => handleQuantityChange(index, e.target.value)}
-                              onFocus={(e) => e.target.select()}
-                              onKeyDown={(e) => handleRowKeyDown(e, index, 'quantity')}
-                              className={`block w-full rounded-xl border px-3 py-2 text-sm transition-colors focus:outline-none focus:ring-2 bg-white disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed ${itemError?.quantity
-                                ? 'border-red-300 focus:border-red-500 focus:ring-red-500/20 text-red-900'
-                                : shortfall > 0
-                                  ? 'border-amber-400 text-amber-900 focus:border-amber-500 focus:ring-amber-500/20'
-                                  : 'border-slate-300 text-slate-900 focus:border-blue-500 focus:ring-blue-500/20'
-                                }`}
-                            />
+                            <div className="relative flex items-center">
+                              <input
+                                id={`item-${index}-quantity`}
+                                type="number"
+                                step={isRowPcs ? '1' : '0.01'}
+                                disabled={!selectedProdId}
+                                placeholder={isRowPcs ? '0' : '0.00'}
+                                value={items[index]?.quantity ?? ''}
+                                onChange={(e) => handleQuantityChange(index, e.target.value)}
+                                onFocus={(e) => e.target.select()}
+                                onKeyDown={(e) => handleRowKeyDown(e, index, 'quantity')}
+                                className={`block w-full rounded-xl border px-3 py-2 pr-12 text-sm transition-colors focus:outline-none focus:ring-2 bg-white disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed ${itemError?.quantity
+                                  ? 'border-red-300 focus:border-red-500 focus:ring-red-500/20 text-red-900'
+                                  : shortfall > 0
+                                    ? 'border-amber-400 text-amber-900 focus:border-amber-500 focus:ring-amber-500/20'
+                                    : 'border-slate-300 text-slate-900 focus:border-blue-500 focus:ring-blue-500/20'
+                                  }`}
+                              />
+                              <span className="pointer-events-none absolute right-2.5 text-[11px] font-bold text-slate-500">
+                                {rowUnit}
+                              </span>
+                            </div>
                             {shortfall > 0 && (
                               <span className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-md mt-1 font-semibold flex items-center gap-1">
                                 <AlertCircle className="w-3 h-3 shrink-0 text-amber-600" />
-                                Exceeds stock ({available_stock.toLocaleString()} KG). {shortfall.toLocaleString()} KG backordered
+                                Exceeds stock ({available_stock.toLocaleString()} {rowUnit}). {shortfall.toLocaleString()} {rowUnit} backordered
                               </span>
                             )}
                             {itemError?.quantity && <p className="text-xs text-red-600 mt-1">{itemError.quantity.message}</p>}

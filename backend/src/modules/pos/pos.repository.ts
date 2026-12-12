@@ -6,6 +6,7 @@ import { restoreInventoryBucketsLifo } from '../invoices/invoices.repository';
 export { restoreInventoryBucketsLifo };
 
 import { NotFoundError, ValidationError } from '../../shared/errors';
+import { isWholeNumberQty, normalizeProductUnit } from '../../shared/productUnit';
 import { estimateOverdraftCogs, getLatestMarketBatchPrice } from '../../shared/overdraftPricing';
 import { recordDirectToSupplierContraPayment } from '../payments/tripartite-contra.helper';
 
@@ -74,8 +75,6 @@ export async function processPOSCheckout(
     const invoiceItemsToInsert = [];
 
     for (const item of items) {
-      const selected_unit = item.selected_unit || 'KG';
-
       // Fetch Product & Category
       const product = await trx('products as p')
         .leftJoin('categories as c', 'p.category_id', 'c.id')
@@ -84,6 +83,7 @@ export async function processPOSCheckout(
           'p.id',
           'p.name',
           'p.name_urdu',
+          'p.base_unit',
           'p.total_stock_kg',
           'p.cost_price',
           'p.rolling_avg_cost_per_kg',
@@ -99,11 +99,25 @@ export async function processPOSCheckout(
         throw new NotFoundError(`Product ${item.product_id}`);
       }
 
-      // Unit multiplier (default Bag wt if Bag selected, else 1 for KG)
+      const productBaseUnit = normalizeProductUnit(product.base_unit);
+      const rawSelectedUnit = String(item.selected_unit || '').trim();
+      if (productBaseUnit === 'PCS') {
+        if (!isWholeNumberQty(Number(item.quantity))) {
+          throw new ValidationError(`"${product.name}" is sold in Pieces (PCS), so quantity must be a whole number.`);
+        }
+      } else if (rawSelectedUnit.toUpperCase() === 'PCS') {
+        throw new ValidationError(`"${product.name}" is sold in KG and cannot be billed in Pieces (PCS).`);
+      }
+
+      const selected_unit = productBaseUnit === 'PCS' ? 'PCS' : (rawSelectedUnit || 'KG');
+
+      // Unit multiplier (default Bag wt if Bag selected for KG products, else 1)
       const bagWeight = Number(product.bag_weight_kg || 25.0);
-      const unitMultiplier = (selected_unit.toLowerCase() === 'bag' || selected_unit.toLowerCase() === 'bora')
-        ? bagWeight
-        : 1.0;
+      const unitMultiplier = productBaseUnit === 'PCS'
+        ? 1.0
+        : (selected_unit.toLowerCase() === 'bag' || selected_unit.toLowerCase() === 'bora')
+          ? bagWeight
+          : 1.0;
 
       const retailNum = Number(product.fixed_retail_price_per_kg || 0);
       const saleNum = Number(product.sale_price || 0);
@@ -348,6 +362,7 @@ export async function processPOSCheckout(
 
     let targetSupplierId: string | null = null;
     let targetSupplierName = '';
+    let targetSupplierCity: string | null = null;
     if (isDirectToSupplier && totalAmount > 0) {
       const candidateSupplierId = options?.supplier_id ? String(options.supplier_id).trim() : '';
       if (!candidateSupplierId) {
@@ -359,6 +374,7 @@ export async function processPOSCheckout(
       }
       targetSupplierId = supplierRow.id;
       targetSupplierName = supplierRow.name || '';
+      targetSupplierCity = supplierRow.city || null;
     }
 
     let targetBankId: string | null = null;
@@ -474,6 +490,9 @@ export async function processPOSCheckout(
     (invoice as any).bank_name = targetBankName;
     (invoice as any).supplier_id = targetSupplierId;
     (invoice as any).supplier_name = targetSupplierName;
+    (invoice as any).supplier_city = targetSupplierCity;
+    (invoice as any).counterparty_name = targetSupplierName || null;
+    (invoice as any).counterparty_city = targetSupplierCity || null;
     (invoice as any).balance_due = balanceDue;
     (invoice as any).split_cash_amount = isSplit ? splitCashNet : ((isBank || isDirectToSupplier) ? 0 : effectiveAmountPaid);
     (invoice as any).split_bank_amount = isSplit ? splitBankNet : (isBank ? effectiveAmountPaid : 0);
@@ -611,7 +630,9 @@ export async function processPOSCheckout(
           }
         }
       } else if (isDirectToSupplier && targetSupplierId) {
-        const [pmt] = await trx('customer_payments').insert({
+        const suppCityStr = targetSupplierCity ? ` (${targetSupplierCity})` : '';
+        const custCityStr = targetCustomer.city ? ` (${targetCustomer.city})` : '';
+        const posCustPayload: Record<string, any> = {
           customer_id: targetCustomer.id,
           invoice_id: invoice.id,
           payment_number: `RCV-POS-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
@@ -620,10 +641,18 @@ export async function processPOSCheckout(
           payment_method: 'DIRECT_TO_SUPPLIER',
           payment_type: 'INVOICE_SETTLEMENT',
           bank_account_id: null,
-          notes: `POS Direct to Supplier - ${targetSupplierName} (Invoice #${invoice.invoice_number})`,
+          notes: `POS Direct to Supplier - ${targetSupplierName}${suppCityStr} (Invoice #${invoice.invoice_number})`,
           cheque_status: 'CLEARED',
           created_by: userId,
-        }).returning('*');
+        };
+        const hasCustContraCols = await trx.schema.hasColumn('customer_payments', 'contra_supplier_id');
+        if (hasCustContraCols) {
+          posCustPayload.contra_supplier_id = targetSupplierId;
+          posCustPayload.counterparty_name = targetSupplierName || null;
+          posCustPayload.counterparty_city = targetSupplierCity || null;
+        }
+
+        const [pmt] = await trx('customer_payments').insert(posCustPayload).returning('*');
 
         const hasAllocations = await trx.schema.hasTable('payment_allocations');
         if (hasAllocations && pmt?.id) {
@@ -639,8 +668,11 @@ export async function processPOSCheckout(
           supplierId: targetSupplierId,
           amount: effectiveAmountPaid,
           paymentDate: new Date(),
-          notes: `Direct POS settlement from ${targetCustomer.name} (Invoice #${invoice.invoice_number})`,
+          notes: `Direct POS settlement from ${targetCustomer.name}${custCityStr} (Invoice #${invoice.invoice_number})`,
           userId,
+          customerId: targetCustomer.id,
+          customerName: targetCustomer.name || null,
+          customerCity: targetCustomer.city || null,
         });
       } else {
         await trx('customer_payments').insert({
@@ -902,7 +934,8 @@ export async function getCashierShiftAudit(userId: string) {
         'sii.unit_price',
         'sii.total_price',
         'p.name as product_name',
-        'p.code as product_code'
+        'p.code as product_code',
+        'p.base_unit as base_unit'
       );
 
     const itemsByInvoiceId: Record<string, typeof items> = {};

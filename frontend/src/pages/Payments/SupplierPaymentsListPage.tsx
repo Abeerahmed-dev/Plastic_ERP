@@ -18,6 +18,11 @@ import { ProcessPurchaseReturnModal } from './ProcessPurchaseReturnModal';
 import { CascadingFilterBar } from '../../components/CascadingFilterBar';
 import { useCascadingFilters } from '../../hooks/useCascadingFilters';
 import { Pagination } from '../../components/Common/Pagination';
+import {
+  formatContraNotes,
+  isContraPaymentMethod,
+  resolveContraCounterparty,
+} from '../../utils/contraFormatters';
 
 export default function SupplierPaymentsListPage() {
   const { user, hasPermission } = useAuthStore();
@@ -523,13 +528,29 @@ export default function SupplierPaymentsListPage() {
                                                 Goods Return (Debit Note)
                                               </span>
                                             ) : (
-                                              <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium bg-slate-100 text-slate-700 border border-slate-200">
-                                                Payment ({(p?.method || p?.payment_method || 'CASH').replace('_', ' ')})
-                                              </span>
+                                              <div className="flex flex-col items-start gap-0.5">
+                                                <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium bg-slate-100 text-slate-700 border border-slate-200">
+                                                  {isContraPaymentMethod(p?.method || p?.payment_method)
+                                                    ? (p?.method || p?.payment_method).replace(/_/g, ' ')
+                                                    : `Payment (${(p?.method || p?.payment_method || 'CASH').replace(/_/g, ' ')})`}
+                                                </span>
+                                                {isContraPaymentMethod(p?.method || p?.payment_method) && (() => {
+                                                  const { label } = resolveContraCounterparty(p, 'supplier');
+                                                  return label ? (
+                                                    <span className="text-[11px] font-semibold text-slate-700">
+                                                      {label}
+                                                    </span>
+                                                  ) : null;
+                                                })()}
+                                              </div>
                                             )}
                                           </td>
                                           <td className="py-2.5 px-4 text-slate-500 italic max-w-xs truncate">
-                                            {p?.notes || p?.return_reason || '-'}
+                                            {(() => {
+                                              const { name, city } = resolveContraCounterparty(p, 'supplier');
+                                              const raw = p?.notes || p?.return_reason || null;
+                                              return formatContraNotes(raw, p?.method || p?.payment_method, name, city) || '-';
+                                            })()}
                                           </td>
                                           <td className="py-2.5 px-4 text-right font-mono font-bold">
                                             {/* Phase 3: Display red Debit Notes (e.g. - Rs 10,000 (Goods Returned to Supplier)) */}

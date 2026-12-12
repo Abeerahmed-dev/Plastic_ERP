@@ -49,6 +49,7 @@ export async function invalidateSalesInvoiceQueries(qc?: QueryClient) {
     client.invalidateQueries({ queryKey: ['posProducts'] }),
     client.invalidateQueries({ queryKey: ['lowStockAlerts'] }),
     client.invalidateQueries({ queryKey: ['customers'] }),
+    client.invalidateQueries({ queryKey: ['customer-notes-ledger'] }),
     client.invalidateQueries({ queryKey: ['customersSelect'] }),
     client.invalidateQueries({ queryKey: ['stocks'] }),
     client.invalidateQueries({ queryKey: ['inventoryValuation'] }),
@@ -89,6 +90,7 @@ export async function invalidatePurchaseQueries(qc?: QueryClient) {
     client.invalidateQueries({ queryKey: ['posProducts'] }),
     client.invalidateQueries({ queryKey: ['lowStockAlerts'] }),
     client.invalidateQueries({ queryKey: ['suppliers'] }),
+    client.invalidateQueries({ queryKey: ['supplier-notes-ledger'] }),
     client.invalidateQueries({ queryKey: ['suppliersSelect'] }),
     client.invalidateQueries({ queryKey: ['stocks'] }),
     client.invalidateQueries({ queryKey: ['inventoryValuation'] }),
@@ -122,6 +124,7 @@ export async function invalidateCustomerPaymentQueries(qc?: QueryClient) {
   const client = resolveQc(qc);
   await Promise.allSettled([
     client.invalidateQueries({ queryKey: ['customers'] }),
+    client.invalidateQueries({ queryKey: ['customer-notes-ledger'] }),
     client.invalidateQueries({ queryKey: ['customersSelect'] }),
     client.invalidateQueries({ queryKey: ['refundable-credits'] }),
     client.invalidateQueries({ queryKey: ['payments'] }),
@@ -152,6 +155,7 @@ export async function invalidateSupplierPaymentQueries(qc?: QueryClient) {
   const client = resolveQc(qc);
   await Promise.allSettled([
     client.invalidateQueries({ queryKey: ['suppliers'] }),
+    client.invalidateQueries({ queryKey: ['supplier-notes-ledger'] }),
     client.invalidateQueries({ queryKey: ['suppliersSelect'] }),
     client.invalidateQueries({ queryKey: ['payments'] }),
     client.invalidateQueries({ queryKey: ['supplier-payments'] }),
@@ -231,9 +235,11 @@ export async function invalidateAllDomains(qc?: QueryClient) {
     client.invalidateQueries({ queryKey: ['lowStockAlerts'] }),
     client.invalidateQueries({ queryKey: ['categories'] }),
     client.invalidateQueries({ queryKey: ['customers'] }),
+    client.invalidateQueries({ queryKey: ['customer-notes-ledger'] }),
     client.invalidateQueries({ queryKey: ['customersSelect'] }),
     client.invalidateQueries({ queryKey: ['refundable-credits'] }),
     client.invalidateQueries({ queryKey: ['suppliers'] }),
+    client.invalidateQueries({ queryKey: ['supplier-notes-ledger'] }),
     client.invalidateQueries({ queryKey: ['suppliersSelect'] }),
     client.invalidateQueries({ queryKey: ['stocks'] }),
     client.invalidateQueries({ queryKey: ['inventoryValuation'] }),

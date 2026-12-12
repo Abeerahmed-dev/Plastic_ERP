@@ -3,8 +3,10 @@ import { Knex } from 'knex';
 import { CreateInvoiceInput } from './invoices.schemas';
 import { estimateOverdraftCogs, getLatestMarketBatchPrice } from '../../shared/overdraftPricing';
 import { ValidationError, NotFoundError, ConflictError } from '../../shared/errors';
+import { isPcsUnit, isWholeNumberQty, normalizeProductUnit } from '../../shared/productUnit';
 import { generateCustomerCode } from '../customers/customers.repository';
 import {
+  enrichCustomerContraRows,
   recordDirectToSupplierContraPayment,
   reverseDirectToSupplierContraPayments,
 } from '../payments/tripartite-contra.helper';
@@ -97,8 +99,6 @@ export async function createInvoiceWithItems(
       const total_price = item.total_price;
       subtotal += total_price;
 
-      const selected_unit = (item as any).selected_unit || 'KG';
-
       const product = await trx('products as p')
         .join('categories as c', 'p.category_id', 'c.id')
         .where('p.id', item.product_id)
@@ -107,6 +107,7 @@ export async function createInvoiceWithItems(
           'p.name',
           'p.name_urdu',
           'p.size',
+          'p.base_unit',
           'p.total_stock_kg',
           'p.rolling_avg_cost_per_kg',
           'p.min_markup_percent',
@@ -118,6 +119,18 @@ export async function createInvoiceWithItems(
         throw new Error(`Product ${item.product_id} not found.`);
       }
 
+      const productBaseUnit = normalizeProductUnit(product.base_unit);
+      const rawSelectedUnit = String((item as any).selected_unit || '').trim();
+      if (productBaseUnit === 'PCS') {
+        if (!isWholeNumberQty(Number(item.quantity))) {
+          throw new ValidationError(`"${product.name}" is sold in Pieces (PCS), so quantity must be a whole number.`);
+        }
+      } else if (rawSelectedUnit.toUpperCase() === 'PCS') {
+        throw new ValidationError(`"${product.name}" is sold in KG and cannot be billed in Pieces (PCS).`);
+      }
+
+      const selected_unit = productBaseUnit === 'PCS' ? 'PCS' : (rawSelectedUnit || 'KG');
+
       const itemSize = (item.size && String(item.size).trim().length > 0)
         ? String(item.size).trim()
         : (product.size && String(product.size).trim().length > 0 ? String(product.size).trim() : '');
@@ -127,9 +140,11 @@ export async function createInvoiceWithItems(
       }
 
       const bagWeight = Number(product.bag_weight_kg || 25.0);
-      const unitMultiplier = (selected_unit.toLowerCase() === 'bag' || selected_unit.toLowerCase() === 'bora')
-        ? bagWeight
-        : 1.0;
+      const unitMultiplier = productBaseUnit === 'PCS'
+        ? 1.0
+        : (selected_unit.toLowerCase() === 'bag' || selected_unit.toLowerCase() === 'bora')
+          ? bagWeight
+          : 1.0;
 
       const sold_kg = Number(item.quantity) * unitMultiplier;
 
@@ -368,6 +383,7 @@ export async function createInvoiceWithItems(
       targetBankName: string;
       targetSupplierId: string | null;
       targetSupplierName: string;
+      targetSupplierCity: string | null;
       effectivePaymentMethod: string;
     }> = [];
 
@@ -396,6 +412,7 @@ export async function createInvoiceWithItems(
           targetBankName: '',
           targetSupplierId: supplier.id,
           targetSupplierName: supplier.name || '',
+          targetSupplierCity: supplier.city || null,
           effectivePaymentMethod: 'DIRECT_TO_SUPPLIER',
         });
       } else {
@@ -460,6 +477,7 @@ export async function createInvoiceWithItems(
             targetBankName,
             targetSupplierId: null,
             targetSupplierName: '',
+            targetSupplierCity: null,
             effectivePaymentMethod,
           });
         }
@@ -600,7 +618,7 @@ export async function createInvoiceWithItems(
           const splitSuffix = resolvedSplits.length > 1 ? `-${i + 1}` : '';
           const paymentNumber = `RCV-${invoiceNumber}${splitSuffix}`;
 
-          const [pmt] = await trx('customer_payments').insert({
+          const custPmtPayload: Record<string, any> = {
             customer_id: customerId,
             invoice_id: invoiceId,
             payment_number: paymentNumber,
@@ -610,13 +628,23 @@ export async function createInvoiceWithItems(
             payment_type: 'INVOICE_SETTLEMENT',
             bank_account_id: split.targetBankId,
             notes: split.isDirectToSupplier
-              ? `Direct to Supplier - ${split.targetSupplierName} (Invoice #${invoiceNumber})`
+              ? `Direct to Supplier - ${split.targetSupplierName}${split.targetSupplierCity ? ` (${split.targetSupplierCity})` : ''} (Invoice #${invoiceNumber})`
               : split.isCashDrawer
                 ? (resolvedSplits.length > 1 ? `Cash Split Settlement (Invoice #${invoiceNumber})` : `Cash Settlement (Invoice #${invoiceNumber})`)
                 : (resolvedSplits.length > 1 ? `Bank Split Settlement - ${split.targetBankName} (Invoice #${invoiceNumber})` : `Bank Settlement - ${split.targetBankName} (Invoice #${invoiceNumber})`),
             cheque_status: 'CLEARED',
             created_by: userId || null,
-          }).returning('*');
+          };
+          if (split.isDirectToSupplier && split.targetSupplierId) {
+            const hasCustContraCols = await trx.schema.hasColumn('customer_payments', 'contra_supplier_id');
+            if (hasCustContraCols) {
+              custPmtPayload.contra_supplier_id = split.targetSupplierId;
+              custPmtPayload.counterparty_name = split.targetSupplierName || null;
+              custPmtPayload.counterparty_city = split.targetSupplierCity || null;
+            }
+          }
+
+          const [pmt] = await trx('customer_payments').insert(custPmtPayload).returning('*');
 
           const hasAllocations = await trx.schema.hasTable('payment_allocations');
           if (hasAllocations && pmt?.id) {
@@ -629,13 +657,18 @@ export async function createInvoiceWithItems(
 
           if (split.isDirectToSupplier && split.targetSupplierId) {
             // Mirror directly to supplier_payments; do NOT touch cash_drawer_ledger or bank_accounts
-            const customerLabel = walkInCustomerName || customer.name || customerId;
+            const customerLabel = walkInCustomerName || customer.name || 'Customer';
+            const customerCityStr = !walkInCustomerName ? (customer.city || null) : null;
+            const contraLabel = customerCityStr ? `${customerLabel} (${customerCityStr})` : customerLabel;
             await recordDirectToSupplierContraPayment(trx, {
               supplierId: split.targetSupplierId,
               amount: split.amount,
               paymentDate: input.date || new Date().toISOString().split('T')[0],
-              notes: `Direct settlement from ${customerLabel} (Invoice #${invoiceNumber})`,
+              notes: `Direct settlement from ${contraLabel} (Invoice #${invoiceNumber})`,
               userId: userId || null,
+              customerId: customerId,
+              customerName: customerLabel,
+              customerCity: customerCityStr,
             });
           } else if (!split.isCashDrawer && split.targetBankId) {
             // Increment bank account balance
@@ -788,7 +821,8 @@ export async function getInvoiceReturnSummary(parentInvoiceId: string) {
       'sii.total_price',
       'p.name as product_name',
       'p.code as product_code',
-      'p.size as product_size'
+      'p.size as product_size',
+      'p.base_unit as base_unit'
     );
 
   // Find all previous returns against this parent invoice
@@ -818,6 +852,8 @@ export async function getInvoiceReturnSummary(parentInvoiceId: string) {
 
     return {
       ...item,
+      base_unit: normalizeProductUnit(item.base_unit),
+      selected_unit: isPcsUnit(item.base_unit) ? 'PCS' : (item.selected_unit || 'KG'),
       original_quantity: originalQty,
       previously_returned_quantity: returnedQty,
       remaining_quantity: remainingQty,
@@ -1163,7 +1199,7 @@ export async function processSalesReturn(
     const parentItems = await trx('sales_invoice_items as sii')
       .join('products as p', 'sii.product_id', 'p.id')
       .where('sii.invoice_id', parentInvoiceId)
-      .select('sii.*', 'p.name as product_name', 'p.rolling_avg_cost_per_kg');
+      .select('sii.*', 'p.name as product_name', 'p.rolling_avg_cost_per_kg', 'p.base_unit');
 
     const existingReturns = await trx('sales_invoices as si')
       .join('sales_invoice_items as sii', 'si.id', 'sii.invoice_id')
@@ -1185,6 +1221,10 @@ export async function processSalesReturn(
       const parentItem = parentItems.find((p) => p.product_id === itemInput.product_id);
       if (!parentItem) {
         throw new Error(`Product ${itemInput.product_id} was not billed on the parent invoice.`);
+      }
+
+      if (isPcsUnit(parentItem.base_unit) && !isWholeNumberQty(Number(itemInput.return_quantity))) {
+        throw new ValidationError(`"${parentItem.product_name}" is sold in Pieces (PCS), so return quantity must be a whole number.`);
       }
 
       const originalQty = Math.abs(Number(parentItem.quantity || 0));
@@ -1388,9 +1428,14 @@ export async function findAllInvoices(filter?: { created_by?: string; is_pos_onl
 
   if (invoiceIds.length > 0) {
     const hasAllocationsTable = await db.schema.hasTable('payment_allocations');
-    const allocatedPayments = hasAllocationsTable
+    const hasCustContraCols = await db.schema.hasColumn('customer_payments', 'contra_supplier_id');
+
+    const allocatedPaymentsRaw = hasAllocationsTable
       ? await db('payment_allocations as pa')
           .join('customer_payments as cp', 'pa.payment_id', 'cp.id')
+          .modify((qb) => {
+            if (hasCustContraCols) qb.leftJoin('suppliers as cs', 'cp.contra_supplier_id', 'cs.id');
+          })
           .whereIn('pa.invoice_id', invoiceIds)
           .select(
             'cp.id',
@@ -1401,27 +1446,51 @@ export async function findAllInvoices(filter?: { created_by?: string; is_pos_onl
             'cp.payment_method',
             'cp.notes',
             'cp.cheque_number',
-            'cp.created_at'
+            'cp.created_at',
+            ...(hasCustContraCols
+              ? [
+                  'cp.contra_supplier_id',
+                  'cp.counterparty_name',
+                  'cp.counterparty_city',
+                  'cs.name as cs_name',
+                  'cs.city as cs_city',
+                ]
+              : [])
           )
           .orderBy('cp.payment_date', 'asc')
           .orderBy('cp.created_at', 'asc')
       : [];
 
-    const directPayments = await db('customer_payments')
-      .whereIn('invoice_id', invoiceIds)
+    const directPaymentsRaw = await db('customer_payments as cp')
+      .modify((qb) => {
+        if (hasCustContraCols) qb.leftJoin('suppliers as cs', 'cp.contra_supplier_id', 'cs.id');
+      })
+      .whereIn('cp.invoice_id', invoiceIds)
       .select(
-        'id',
-        'invoice_id',
-        'payment_number',
-        'payment_date',
-        'amount',
-        'payment_method',
-        'notes',
-        'cheque_number',
-        'created_at'
+        'cp.id',
+        'cp.invoice_id',
+        'cp.payment_number',
+        'cp.payment_date',
+        'cp.amount',
+        'cp.payment_method',
+        'cp.notes',
+        'cp.cheque_number',
+        'cp.created_at',
+        ...(hasCustContraCols
+          ? [
+              'cp.contra_supplier_id',
+              'cp.counterparty_name',
+              'cp.counterparty_city',
+              'cs.name as cs_name',
+              'cs.city as cs_city',
+            ]
+          : [])
       )
-      .orderBy('payment_date', 'asc')
-      .orderBy('created_at', 'asc');
+      .orderBy('cp.payment_date', 'asc')
+      .orderBy('cp.created_at', 'asc');
+
+    const allocatedPayments = await enrichCustomerContraRows(allocatedPaymentsRaw, db);
+    const directPayments = await enrichCustomerContraRows(directPaymentsRaw, db);
 
     const seenKeys = new Set<string>();
 
@@ -1439,6 +1508,11 @@ export async function findAllInvoices(filter?: { created_by?: string; is_pos_onl
           reference_number: p.payment_number || p.cheque_number || p.notes || '',
           reference_notes: p.notes || '',
           notes: p.notes || '',
+          contra_supplier_id: p.contra_supplier_id || null,
+          counterparty_name: p.counterparty_name || null,
+          counterparty_city: p.counterparty_city || null,
+          supplier_name: p.supplier_name || null,
+          supplier_city: p.supplier_city || null,
           cheque_number: p.cheque_number || null,
         });
         paymentsByInvoice.set(p.invoice_id, list);
@@ -1459,6 +1533,11 @@ export async function findAllInvoices(filter?: { created_by?: string; is_pos_onl
           reference_number: p.payment_number || p.cheque_number || p.notes || '',
           reference_notes: p.notes || '',
           notes: p.notes || '',
+          contra_supplier_id: p.contra_supplier_id || null,
+          counterparty_name: p.counterparty_name || null,
+          counterparty_city: p.counterparty_city || null,
+          supplier_name: p.supplier_name || null,
+          supplier_city: p.supplier_city || null,
           cheque_number: p.cheque_number || null,
         });
         paymentsByInvoice.set(p.invoice_id, list);
@@ -1509,6 +1588,8 @@ export async function findAllInvoices(filter?: { created_by?: string; is_pos_onl
       ? 'CANCELLED'
       : (balance_due <= 0 ? 'PAID' : (amount_paid > 0 ? 'PARTIAL' : 'UNPAID'));
 
+    const directContraPmt = payments.find((p: any) => String(p.payment_method || '').toUpperCase() === 'DIRECT_TO_SUPPLIER');
+
     return {
       ...r,
       has_returns: hasReturnsFlag || returned_total > 0,
@@ -1523,6 +1604,15 @@ export async function findAllInvoices(filter?: { created_by?: string; is_pos_onl
       balance_due,
       payments,
       customer_payments: payments,
+      ...(directContraPmt
+        ? {
+            payment_method: r.payment_method || 'DIRECT_TO_SUPPLIER',
+            supplier_name: directContraPmt.supplier_name || directContraPmt.counterparty_name || null,
+            supplier_city: directContraPmt.supplier_city || directContraPmt.counterparty_city || null,
+            counterparty_name: directContraPmt.counterparty_name || null,
+            counterparty_city: directContraPmt.counterparty_city || null,
+          }
+        : {}),
       credit_notes,
       linked_credit_notes: credit_notes,
       created_by_name: r.created_by_name || 'System',
@@ -1621,9 +1711,14 @@ export async function findInvoiceById(id: string) {
     : (balance_due <= 0 ? 'PAID' : (amount_paid > 0 ? 'PARTIAL' : 'UNPAID'));
 
   const hasAllocationsTable = await db.schema.hasTable('payment_allocations');
-  const allocatedPayments = hasAllocationsTable
+  const hasCustContraCols = await db.schema.hasColumn('customer_payments', 'contra_supplier_id');
+
+  const allocatedPaymentsRaw = hasAllocationsTable
     ? await db('payment_allocations as pa')
         .join('customer_payments as cp', 'pa.payment_id', 'cp.id')
+        .modify((qb) => {
+          if (hasCustContraCols) qb.leftJoin('suppliers as cs', 'cp.contra_supplier_id', 'cs.id');
+        })
         .where('pa.invoice_id', id)
         .select(
           'cp.id',
@@ -1635,28 +1730,52 @@ export async function findInvoiceById(id: string) {
           'cp.bank_account_id',
           'cp.notes',
           'cp.cheque_number',
-          'cp.created_at'
+          'cp.created_at',
+          ...(hasCustContraCols
+            ? [
+                'cp.contra_supplier_id',
+                'cp.counterparty_name',
+                'cp.counterparty_city',
+                'cs.name as cs_name',
+                'cs.city as cs_city',
+              ]
+            : [])
         )
         .orderBy('cp.payment_date', 'asc')
         .orderBy('cp.created_at', 'asc')
     : [];
 
-  const directPayments = await db('customer_payments')
-    .where('invoice_id', id)
+  const directPaymentsRaw = await db('customer_payments as cp')
+    .modify((qb) => {
+      if (hasCustContraCols) qb.leftJoin('suppliers as cs', 'cp.contra_supplier_id', 'cs.id');
+    })
+    .where('cp.invoice_id', id)
     .select(
-      'id',
-      'invoice_id',
-      'payment_number',
-      'payment_date',
-      'amount',
-      'payment_method',
-      'bank_account_id',
-      'notes',
-      'cheque_number',
-      'created_at'
+      'cp.id',
+      'cp.invoice_id',
+      'cp.payment_number',
+      'cp.payment_date',
+      'cp.amount',
+      'cp.payment_method',
+      'cp.bank_account_id',
+      'cp.notes',
+      'cp.cheque_number',
+      'cp.created_at',
+      ...(hasCustContraCols
+        ? [
+            'cp.contra_supplier_id',
+            'cp.counterparty_name',
+            'cp.counterparty_city',
+            'cs.name as cs_name',
+            'cs.city as cs_city',
+          ]
+        : [])
     )
-    .orderBy('payment_date', 'asc')
-    .orderBy('created_at', 'asc');
+    .orderBy('cp.payment_date', 'asc')
+    .orderBy('cp.created_at', 'asc');
+
+  const allocatedPayments = await enrichCustomerContraRows(allocatedPaymentsRaw, db);
+  const directPayments = await enrichCustomerContraRows(directPaymentsRaw, db);
 
   const payments: any[] = [];
   const seenPaymentIds = new Set<string>();
@@ -1673,6 +1792,11 @@ export async function findInvoiceById(id: string) {
         reference_number: p.payment_number || p.cheque_number || p.notes || '',
         reference_notes: p.notes || '',
         notes: p.notes || '',
+        contra_supplier_id: p.contra_supplier_id || null,
+        counterparty_name: p.counterparty_name || null,
+        counterparty_city: p.counterparty_city || null,
+        supplier_name: p.supplier_name || null,
+        supplier_city: p.supplier_city || null,
         cheque_number: p.cheque_number || null,
       });
     }
@@ -1680,6 +1804,7 @@ export async function findInvoiceById(id: string) {
 
   const cashPayments = payments.filter((p: any) => ['CASH', 'Cash', 'CASH_DRAWER'].includes(p.payment_method));
   const bankPayments = payments.filter((p: any) => ['BANK', 'BANK_TRANSFER', 'Bank Transfer', 'Online'].includes(p.payment_method));
+  const directContraPmt = payments.find((p: any) => String(p.payment_method || '').toUpperCase() === 'DIRECT_TO_SUPPLIER');
   if (cashPayments.length > 0 && bankPayments.length > 0) {
     invoice.payment_method = 'SPLIT';
     invoice.split_cash_amount = cashPayments.reduce((s: number, p: any) => s + Number(p.amount || 0), 0);
@@ -1689,6 +1814,12 @@ export async function findInvoiceById(id: string) {
       const bRow = await db('bank_accounts').where('id', bankP.bank_account_id).first();
       if (bRow) invoice.bank_name = bRow.bank_name;
     }
+  } else if (directContraPmt) {
+    invoice.payment_method = 'DIRECT_TO_SUPPLIER';
+    invoice.supplier_name = directContraPmt.supplier_name || directContraPmt.counterparty_name || null;
+    invoice.supplier_city = directContraPmt.supplier_city || directContraPmt.counterparty_city || null;
+    invoice.counterparty_name = directContraPmt.counterparty_name || null;
+    invoice.counterparty_city = directContraPmt.counterparty_city || null;
   }
 
   invoice.payments = payments;
@@ -1709,9 +1840,16 @@ export async function findInvoiceById(id: string) {
       'p.name_urdu as product_name_urdu',
       'p.code as product_code',
       'p.size as product_size',
+      'p.base_unit as base_unit',
       'c.name as category',
       'c.bag_weight_kg as category_bag_weight_kg'
     );
+
+  const normalizedItems = items.map((item: any) => ({
+    ...item,
+    base_unit: normalizeProductUnit(item.base_unit),
+    selected_unit: isPcsUnit(item.base_unit) ? 'PCS' : (item.selected_unit || 'KG'),
+  }));
 
   const pending_deliveries = await db('pending_deliveries as pd')
     .join('products as p', 'pd.product_id', 'p.id')
@@ -1723,7 +1861,7 @@ export async function findInvoiceById(id: string) {
     )
     .orderBy('pd.created_at', 'asc');
 
-  return { ...invoice, items, credit_notes, pending_deliveries };
+  return { ...invoice, items: normalizedItems, credit_notes, pending_deliveries };
 }
 
 export async function getPendingDeliveries(query?: { status?: string; product_id?: string }) {
@@ -1883,10 +2021,13 @@ export async function processOfflineSyncInvoices(
             bagWeight = Number(category?.bag_weight_kg || 25.0);
           }
 
-          const selectedUnit = item.selected_unit || 'KG';
-          const unitMultiplier = (selectedUnit.toLowerCase() === 'bag' || selectedUnit.toLowerCase() === 'bora')
-            ? bagWeight
-            : 1.0;
+          const offlineBaseUnit = normalizeProductUnit(liveProduct.base_unit);
+          const selectedUnit = offlineBaseUnit === 'PCS' ? 'PCS' : (item.selected_unit || 'KG');
+          const unitMultiplier = offlineBaseUnit === 'PCS'
+            ? 1.0
+            : (selectedUnit.toLowerCase() === 'bag' || selectedUnit.toLowerCase() === 'bora')
+              ? bagWeight
+              : 1.0;
 
           const liveStock = Math.max(0, Number(liveProduct.total_stock_kg || 0));
           const requested_qty = Number(item.quantity ?? item.requested_qty ?? 0);
@@ -2194,7 +2335,13 @@ export async function processOfflineSyncInvoices(
             if (!supplierRow) {
               throw new ValidationError('Valid target supplier is required for offline Direct to Supplier payment');
             }
-            const [pmt] = await trx('customer_payments').insert({
+            const offlineCustRow = await trx('customers').where({ id: customerId }).select('id', 'name', 'city').first();
+            const offlineCustName = invPayload.walk_in_customer_name || offlineCustRow?.name || 'Customer';
+            const offlineCustCity = !invPayload.walk_in_customer_name ? (offlineCustRow?.city || null) : null;
+            const offlineCustLabel = offlineCustCity ? `${offlineCustName} (${offlineCustCity})` : offlineCustName;
+            const suppCityStr = supplierRow.city ? ` (${supplierRow.city})` : '';
+
+            const offlineCustPmtPayload: Record<string, any> = {
               customer_id: customerId,
               invoice_id: savedInvoice.id,
               payment_number: `RCV-${invoiceNumber}`,
@@ -2203,10 +2350,18 @@ export async function processOfflineSyncInvoices(
               payment_method: 'DIRECT_TO_SUPPLIER',
               payment_type: 'INVOICE_SETTLEMENT',
               bank_account_id: null,
-              notes: `Direct to Supplier - ${supplierRow.name} (Invoice #${invoiceNumber})`,
+              notes: `Direct to Supplier - ${supplierRow.name}${suppCityStr} (Invoice #${invoiceNumber})`,
               cheque_status: 'CLEARED',
               created_by: userId || null,
-            }).returning('*');
+            };
+            const hasCustContraCols = await trx.schema.hasColumn('customer_payments', 'contra_supplier_id');
+            if (hasCustContraCols) {
+              offlineCustPmtPayload.contra_supplier_id = supplierRow.id;
+              offlineCustPmtPayload.counterparty_name = supplierRow.name || null;
+              offlineCustPmtPayload.counterparty_city = supplierRow.city || null;
+            }
+
+            const [pmt] = await trx('customer_payments').insert(offlineCustPmtPayload).returning('*');
 
             const hasAllocations = await trx.schema.hasTable('payment_allocations');
             if (hasAllocations && pmt?.id) {
@@ -2221,8 +2376,11 @@ export async function processOfflineSyncInvoices(
               supplierId: supplierRow.id,
               amount: paidAmount,
               paymentDate: invoiceDate,
-              notes: `Direct settlement from ${invPayload.walk_in_customer_name || 'Customer'} (Invoice #${invoiceNumber})`,
+              notes: `Direct settlement from ${offlineCustLabel} (Invoice #${invoiceNumber})`,
               userId: userId || null,
+              customerId: customerId,
+              customerName: offlineCustName,
+              customerCity: offlineCustCity,
             });
           } else {
             await trx('customer_payments').insert({

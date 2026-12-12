@@ -1,5 +1,9 @@
 import api from './api';
 import { PaginationMeta, ApiSuccess } from '../types/api.types';
+import { offlineMasterCache } from './offline-master-cache.service';
+import { offlineVaultService } from './offline-vault.service';
+import { isEffectivelyOffline, isOfflineOrNetworkError } from '../utils/networkError';
+import { computePurchaseBillTotal } from '../utils/ledgerReconciliation';
 
 export interface PurchaseInvoiceItem {
   id?: string;
@@ -92,8 +96,10 @@ export const purchasesService = {
   },
 
   getInvoice: async (id: string): Promise<PurchaseInvoice> => {
-    const response = await api.get<ApiSuccess<PurchaseInvoice>>(`/purchases/${id}`);
-    return response.data.data;
+    return offlineMasterCache.fetchWithCache(`purchase_detail:${id}`, async () => {
+      const response = await api.get<ApiSuccess<PurchaseInvoice>>(`/purchases/${id}`);
+      return response.data.data;
+    });
   },
 
   createInvoice: async (data: Omit<PurchaseInvoice, 'id' | 'invoice_number' | 'status' | 'paid_amount' | 'created_at'>): Promise<PurchaseInvoice> => {
@@ -101,9 +107,68 @@ export const purchasesService = {
     return response.data.data;
   },
 
-  updateInvoice: async (id: string, data: Omit<PurchaseInvoice, 'id' | 'invoice_number' | 'status' | 'paid_amount' | 'created_at'>): Promise<PurchaseInvoice> => {
-    const response = await api.put<ApiSuccess<PurchaseInvoice>>(`/purchases/${id}`, data);
-    return response.data.data;
+  updateInvoice: async (
+    id: string,
+    data: Omit<PurchaseInvoice, 'id' | 'invoice_number' | 'status' | 'paid_amount' | 'created_at'>,
+    meta?: { oldInvoice?: PurchaseInvoice | null; reference_no?: string | null }
+  ): Promise<PurchaseInvoice> => {
+    const computeStockDeltas = () => {
+      const oldItems = Array.isArray(meta?.oldInvoice?.items) ? meta!.oldInvoice!.items! : [];
+      const newItems = Array.isArray((data as any)?.items) ? (data as any).items : [];
+      const deltas: Array<{ product_id: string; delta_kg: number }> = [];
+      for (const oldIt of oldItems) {
+        if (oldIt?.product_id) {
+          deltas.push({ product_id: oldIt.product_id, delta_kg: -Number(oldIt.quantity || 0) });
+        }
+      }
+      for (const newIt of newItems) {
+        if (newIt?.product_id) {
+          deltas.push({ product_id: newIt.product_id, delta_kg: Number(newIt.quantity ?? newIt.quantity_kg ?? 0) });
+        }
+      }
+      return deltas;
+    };
+
+    const queueOffline = async () => {
+      const newTotal = computePurchaseBillTotal(data);
+      const stockDeltas = computeStockDeltas();
+      const updatedSnapshot: any = {
+        ...(meta?.oldInvoice || {}),
+        ...data,
+        id,
+        total_amount: newTotal,
+        _offline_queued: true,
+      };
+      await offlineMasterCache.set(`purchase_detail:${id}`, updatedSnapshot);
+      await offlineVaultService.queueLedgerAction({
+        action_type: 'UPDATE_PURCHASE_INVOICE',
+        target_id: id,
+        entity_type: 'supplier',
+        entity_id: data.supplier_id,
+        reference_no: meta?.reference_no || meta?.oldInvoice?.invoice_number || null,
+        payload: data,
+        meta: {
+          old_total: Number(meta?.oldInvoice?.total_amount || 0),
+          new_total: newTotal,
+          stock_deltas: stockDeltas,
+        },
+      });
+      return updatedSnapshot;
+    };
+
+    if (isEffectivelyOffline()) {
+      return queueOffline();
+    }
+    try {
+      const response = await api.put<ApiSuccess<PurchaseInvoice>>(`/purchases/${id}`, data);
+      await offlineMasterCache.set(`purchase_detail:${id}`, response.data.data);
+      return response.data.data;
+    } catch (err: any) {
+      if (isOfflineOrNetworkError(err)) {
+        return queueOffline();
+      }
+      throw err;
+    }
   },
 
   updateInvoiceStatus: async (id: string, data: { status?: string; paid_amount?: number }): Promise<PurchaseInvoice> => {
@@ -150,5 +215,46 @@ export const purchasesService = {
   voidInvoice: async (id: string, voidReason?: string | null): Promise<any> => {
     const response = await api.post(`/purchases/${id}/void`, { voidReason: voidReason || '' });
     return response.data;
+  },
+
+  deleteInvoice: async (
+    id: string,
+    options?: { supplier_id?: string; reference_no?: string | null; voidReason?: string | null; oldInvoice?: PurchaseInvoice | null }
+  ): Promise<any> => {
+    const queueOffline = async () => {
+      const cached = options?.oldInvoice || (await offlineMasterCache.get<PurchaseInvoice>(`purchase_detail:${id}`))?.data;
+      const supplierId = options?.supplier_id || cached?.supplier_id || '';
+      const stockDeltas = Array.isArray(cached?.items)
+        ? cached!.items!.map((it: any) => ({ product_id: it.product_id, delta_kg: -Number(it.quantity || 0) }))
+        : [];
+      await offlineVaultService.queueLedgerAction({
+        action_type: 'DELETE_PURCHASE_INVOICE',
+        target_id: id,
+        entity_type: 'supplier',
+        entity_id: supplierId,
+        reference_no: options?.reference_no || cached?.invoice_number || null,
+        payload: { voidReason: options?.voidReason || '' },
+        meta: {
+          old_total: Number(cached?.total_amount || 0),
+          stock_deltas: stockDeltas,
+        },
+      });
+      return { success: true, _offline_queued: true };
+    };
+
+    if (isEffectivelyOffline()) {
+      return queueOffline();
+    }
+    try {
+      const response = await api.delete(`/purchases/${id}`, {
+        data: { voidReason: options?.voidReason || '' },
+      });
+      return response.data;
+    } catch (err: any) {
+      if (isOfflineOrNetworkError(err)) {
+        return queueOffline();
+      }
+      throw err;
+    }
   },
 };

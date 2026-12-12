@@ -1,7 +1,16 @@
 import type { Knex } from 'knex';
 import db from '../../db/knex';
-import { CreatePaymentInput } from './payments.schemas';
-import { recordDirectToSupplierContraPayment } from './tripartite-contra.helper';
+import { CreatePaymentInput, UpdatePaymentInput } from './payments.schemas';
+import { NotFoundError, ValidationError } from '../../shared/errors';
+import {
+  cleanContraNotes,
+  enrichCustomerContraRows,
+  findMatchingSupplierContraPayment,
+  formatCounterpartyLabel,
+  reconcilePurchaseInvoiceStatus,
+  reconcileSalesInvoiceStatus,
+  recordDirectToSupplierContraPayment,
+} from './tripartite-contra.helper';
 
 export async function generateNextPaymentNumber(trx: Knex.Transaction | Knex = db): Promise<string> {
   const rows = await trx('customer_payments')
@@ -251,25 +260,51 @@ export async function createPayment(
 
     const isCheque = input.payment_method === 'CHEQUE' || input.payment_method === 'PDC';
     const chequeStatus = isCheque ? (input.cheque_status || 'PENDING') : 'CLEARED';
+    const isDirectToSupplier = input.payment_method === 'DIRECT_TO_SUPPLIER' && !!input.supplier_id;
+
+    let contraSupplierRow: { id: string; name: string; city?: string | null } | null = null;
+    if (isDirectToSupplier && input.supplier_id) {
+      contraSupplierRow = await trx('suppliers')
+        .where({ id: input.supplier_id })
+        .select('id', 'name', 'city')
+        .first() || null;
+    }
+
+    const custInsertPayload: Record<string, any> = {
+      customer_id: input.customer_id,
+      invoice_id: input.invoice_id || null,
+      payment_number: paymentNumber,
+      payment_date: input.payment_date,
+      amount: input.amount,
+      payment_method: input.payment_method,
+      payment_type: input.invoice_id ? 'INVOICE_SETTLEMENT' : 'ADVANCE_DEPOSIT',
+      bank_account_id: input.bank_account_id || null,
+      notes: input.notes || null,
+      cheque_number: input.cheque_number || null,
+      cheque_bank_name: input.cheque_bank_name || null,
+      cheque_due_date: input.cheque_due_date || null,
+      cheque_status: chequeStatus,
+      created_by: userId || null,
+    };
+
+    if (isDirectToSupplier && contraSupplierRow) {
+      const hasCustContraCols = await trx.schema.hasColumn('customer_payments', 'contra_supplier_id');
+      if (hasCustContraCols) {
+        custInsertPayload.contra_supplier_id = contraSupplierRow.id;
+        custInsertPayload.counterparty_name = contraSupplierRow.name || null;
+        custInsertPayload.counterparty_city = contraSupplierRow.city || null;
+      }
+      if (!custInsertPayload.notes) {
+        const suppLabel = formatCounterpartyLabel(contraSupplierRow.name, contraSupplierRow.city);
+        if (suppLabel) {
+          custInsertPayload.notes = `Direct payment sent to ${suppLabel}`;
+        }
+      }
+    }
 
     // 1. Insert Payment
     const [payment] = await trx('customer_payments')
-      .insert({
-        customer_id: input.customer_id,
-        invoice_id: input.invoice_id || null,
-        payment_number: paymentNumber,
-        payment_date: input.payment_date,
-        amount: input.amount,
-        payment_method: input.payment_method,
-        payment_type: input.invoice_id ? 'INVOICE_SETTLEMENT' : 'ADVANCE_DEPOSIT',
-        bank_account_id: input.bank_account_id || null,
-        notes: input.notes || null,
-        cheque_number: input.cheque_number || null,
-        cheque_bank_name: input.cheque_bank_name || null,
-        cheque_due_date: input.cheque_due_date || null,
-        cheque_status: chequeStatus,
-        created_by: userId || null,
-      })
+      .insert(custInsertPayload)
       .returning('*');
 
     // 1b. If PDC / Cheque, insert into incoming_pdcs table
@@ -328,9 +363,14 @@ export async function createPayment(
 
     // 2. If payment_method === 'DIRECT_TO_SUPPLIER' & supplier_id present, execute mirrored AP insert into supplier_payments
     if (input.payment_method === 'DIRECT_TO_SUPPLIER' && input.supplier_id) {
+      const customerRow = await trx('customers')
+        .where({ id: input.customer_id })
+        .select('id', 'name', 'city')
+        .first();
+      const customerLabel = formatCounterpartyLabel(customerRow?.name, customerRow?.city);
       const contraNotes = input.notes
         ? input.notes
-        : `Direct settlement received from customer ID: ${input.customer_id}`;
+        : `Direct settlement received from ${customerLabel || 'Customer'}`;
 
       await recordDirectToSupplierContraPayment(trx, {
         supplierId: input.supplier_id,
@@ -338,6 +378,9 @@ export async function createPayment(
         paymentDate: input.payment_date,
         notes: contraNotes,
         userId: userId || null,
+        customerId: input.customer_id,
+        customerName: customerRow?.name || null,
+        customerCity: customerRow?.city || null,
       });
     }
 
@@ -408,14 +451,26 @@ export async function findAllPayments(query?: { search?: string; customer_id?: s
   const invoiceIds = invoices.map((inv: any) => inv.invoice_id);
 
   // 1a. Fetch incoming positive payments linked to these invoices
-  const rawPayments = invoiceIds.length > 0
-    ? await db('customer_payments')
-        .whereIn('invoice_id', invoiceIds)
-        .where('amount', '>', 0)
-        .where('payment_method', '!=', 'CASH_REFUND')
-        .whereNotIn('cheque_status', ['BOUNCED', 'FAILED'])
-        .orderBy('created_at', 'asc')
+  const hasCustContraCols = await db.schema.hasColumn('customer_payments', 'contra_supplier_id');
+  const rawPaymentsFetched = invoiceIds.length > 0
+    ? await db('customer_payments as cp')
+        .modify((qb) => {
+          if (hasCustContraCols) {
+            qb.leftJoin('suppliers as cs', 'cp.contra_supplier_id', 'cs.id');
+          }
+        })
+        .whereIn('cp.invoice_id', invoiceIds)
+        .where('cp.amount', '>', 0)
+        .where('cp.payment_method', '!=', 'CASH_REFUND')
+        .whereNotIn('cp.cheque_status', ['BOUNCED', 'FAILED'])
+        .select(
+          'cp.*',
+          ...(hasCustContraCols ? ['cs.name as cs_name', 'cs.city as cs_city'] : [])
+        )
+        .orderBy('cp.created_at', 'asc')
     : [];
+
+  const rawPayments = await enrichCustomerContraRows(rawPaymentsFetched, db);
 
   const linkedPaymentsMap = new Map<string, any[]>();
   for (const p of rawPayments) {
@@ -432,6 +487,11 @@ export async function findAllPayments(query?: { search?: string; customer_id?: s
         payment_method: p.payment_method,
         amount: Math.abs(Number(p.amount || 0)),
         notes: p.notes,
+        contra_supplier_id: p.contra_supplier_id || null,
+        counterparty_name: p.counterparty_name || null,
+        counterparty_city: p.counterparty_city || null,
+        supplier_name: p.supplier_name || null,
+        supplier_city: p.supplier_city || null,
         cheque_number: p.cheque_number,
         cheque_bank_name: p.cheque_bank_name,
         cheque_due_date: p.cheque_due_date,
@@ -616,6 +676,11 @@ export async function findAllPayments(query?: { search?: string; customer_id?: s
   if (!invoice_id) {
     const standaloneQuery = db('customer_payments as p')
       .join('customers as c', 'p.customer_id', 'c.id')
+      .modify((qb) => {
+        if (hasCustContraCols) {
+          qb.leftJoin('suppliers as cs', 'p.contra_supplier_id', 'cs.id');
+        }
+      })
       .whereNull('p.invoice_id')
       .whereNull('p.linked_invoice_id')
       .whereNotIn('p.cheque_status', ['BOUNCED', 'FAILED'])
@@ -645,11 +710,20 @@ export async function findAllPayments(query?: { search?: string; customer_id?: s
         'c.name as customer_name',
         'c.code as customer_code',
         'c.city as city',
-        'c.city as customer_city'
+        'c.city as customer_city',
+        ...(hasCustContraCols
+          ? [
+              'p.contra_supplier_id',
+              'p.counterparty_name',
+              'p.counterparty_city',
+              'cs.name as cs_name',
+              'cs.city as cs_city',
+            ]
+          : [])
       )
       .orderBy('p.created_at', 'desc');
 
-    const standalonePayments = await standaloneQuery;
+    const standalonePayments = await enrichCustomerContraRows(await standaloneQuery, db);
 
     standaloneResults = standalonePayments.map((p: any) => {
       const amt = Number(p.amount || 0);
@@ -665,6 +739,11 @@ export async function findAllPayments(query?: { search?: string; customer_id?: s
         payment_method: p.payment_method,
         amount: Math.abs(amt),
         notes: p.notes,
+        contra_supplier_id: p.contra_supplier_id || null,
+        counterparty_name: p.counterparty_name || null,
+        counterparty_city: p.counterparty_city || null,
+        supplier_name: p.supplier_name || null,
+        supplier_city: p.supplier_city || null,
         cheque_number: p.cheque_number,
         cheque_bank_name: p.cheque_bank_name,
         cheque_due_date: p.cheque_due_date,
@@ -708,6 +787,399 @@ export async function findAllPayments(query?: { search?: string; customer_id?: s
   );
 
   return combined;
+}
+
+export async function findPaymentById(id: string) {
+  const hasCustContraCols = await db.schema.hasColumn('customer_payments', 'contra_supplier_id');
+  const row = await db('customer_payments as cp')
+    .join('customers as c', 'cp.customer_id', 'c.id')
+    .leftJoin('sales_invoices as si', 'cp.invoice_id', 'si.id')
+    .modify((qb: Knex.QueryBuilder) => {
+      if (hasCustContraCols) {
+        qb.leftJoin('suppliers as cs', 'cp.contra_supplier_id', 'cs.id');
+      }
+    })
+    .where('cp.id', id)
+    .select(
+      'cp.*',
+      'c.name as customer_name',
+      'c.city as customer_city',
+      'si.invoice_number as sales_invoice_number',
+      ...(hasCustContraCols ? ['cs.name as cs_name', 'cs.city as cs_city'] : [])
+    )
+    .first();
+
+  if (!row) return undefined;
+  const [enriched] = await enrichCustomerContraRows([row], db);
+  return enriched;
+}
+
+async function findCustomerPaymentByIdInTrx(trx: Knex.Transaction | Knex, id: string) {
+  const hasCustContraCols = await trx.schema.hasColumn('customer_payments', 'contra_supplier_id');
+  const row = await trx('customer_payments as cp')
+    .join('customers as c', 'cp.customer_id', 'c.id')
+    .leftJoin('sales_invoices as si', 'cp.invoice_id', 'si.id')
+    .modify((qb: Knex.QueryBuilder) => {
+      if (hasCustContraCols) {
+        qb.leftJoin('suppliers as cs', 'cp.contra_supplier_id', 'cs.id');
+      }
+    })
+    .where('cp.id', id)
+    .select(
+      'cp.*',
+      'c.name as customer_name',
+      'c.city as customer_city',
+      'si.invoice_number as sales_invoice_number',
+      ...(hasCustContraCols ? ['cs.name as cs_name', 'cs.city as cs_city'] : [])
+    )
+    .first();
+  if (!row) return undefined;
+  const [enriched] = await enrichCustomerContraRows([row], trx);
+  return enriched;
+}
+
+export async function updatePayment(paymentId: string, input: UpdatePaymentInput, userId?: string) {
+  return await db.transaction(async (trx: Knex.Transaction) => {
+    const oldPay = await trx('customer_payments').where('id', paymentId).forUpdate().first();
+    if (!oldPay) {
+      throw new NotFoundError('Customer payment');
+    }
+
+    const oldAmt = Number(oldPay.amount || 0);
+    if (oldPay.payment_type === 'CASH_REFUND' || oldAmt < 0) {
+      throw new ValidationError('Cash refund vouchers cannot be edited directly. Delete and re-issue if needed.');
+    }
+
+    const affectedSalesInvoiceIds = new Set<string>();
+    if (oldPay.invoice_id) affectedSalesInvoiceIds.add(oldPay.invoice_id);
+    if (oldPay.linked_invoice_id) affectedSalesInvoiceIds.add(oldPay.linked_invoice_id);
+
+    const hasAllocTable = await trx.schema.hasTable('payment_allocations');
+    if (hasAllocTable) {
+      const oldAllocs = await trx('payment_allocations').where('payment_id', paymentId).select('invoice_id');
+      for (const a of oldAllocs) if (a.invoice_id) affectedSalesInvoiceIds.add(a.invoice_id);
+      await trx('payment_allocations').where('payment_id', paymentId).delete();
+    }
+
+    for (const invId of affectedSalesInvoiceIds) {
+      await reconcileSalesInvoiceStatus(trx, invId);
+    }
+
+    // Reverse old liquidity & PDC side effects
+    const oldMethodUpper = String(oldPay.payment_method || 'CASH').toUpperCase();
+    const oldWasBankFlow =
+      Boolean(oldPay.bank_account_id) &&
+      (oldMethodUpper === 'BANK' ||
+        oldMethodUpper === 'BANK_TRANSFER' ||
+        ((oldMethodUpper === 'CHEQUE' || oldMethodUpper === 'PDC') && oldPay.cheque_status === 'CLEARED'));
+
+    if (oldWasBankFlow && oldAmt !== 0) {
+      await trx('bank_accounts').where('id', oldPay.bank_account_id).decrement('current_balance', oldAmt);
+    }
+
+    const hasCdl = await trx.schema.hasTable('cash_drawer_ledger');
+    if (hasCdl) {
+      await trx('cash_drawer_ledger').where('reference_id', oldPay.id).delete();
+    }
+    const hasBankTx = await trx.schema.hasTable('bank_transactions');
+    if (hasBankTx) {
+      await trx('bank_transactions').where('reference_id', oldPay.id).delete();
+    }
+    const hasIncomingPdcs = await trx.schema.hasTable('incoming_pdcs');
+    if (hasIncomingPdcs) {
+      await trx('incoming_pdcs').where('payment_id', oldPay.id).delete();
+    }
+
+    const isOldDirect = oldMethodUpper === 'DIRECT_TO_SUPPLIER';
+    const newMethod = String(input.payment_method || oldPay.payment_method || 'CASH').toUpperCase();
+    const isNewDirect = newMethod === 'DIRECT_TO_SUPPLIER';
+    const newAmount = input.amount !== undefined ? Math.round(Number(input.amount) * 100) / 100 : oldAmt;
+    if (newAmount <= 0) {
+      throw new ValidationError('Amount must be greater than 0');
+    }
+    const newDate = input.payment_date ?? oldPay.payment_date;
+    const newInvoiceId = input.invoice_id !== undefined ? input.invoice_id : oldPay.invoice_id;
+    if (newInvoiceId) affectedSalesInvoiceIds.add(newInvoiceId);
+
+    const isCash = newMethod === 'CASH';
+    const isBank = newMethod === 'BANK' || newMethod === 'BANK_TRANSFER';
+    const isCheque = newMethod === 'CHEQUE' || newMethod === 'PDC';
+    const newChequeStatus = isNewDirect
+      ? 'CLEARED'
+      : isCheque
+        ? (input.cheque_status ?? oldPay.cheque_status ?? 'PENDING')
+        : 'CLEARED';
+    const newBankId = isCash || isNewDirect
+      ? null
+      : (input.bank_account_id !== undefined ? input.bank_account_id : oldPay.bank_account_id);
+
+    const hasCustContraCols = await trx.schema.hasColumn('customer_payments', 'contra_supplier_id');
+    const mirroredSuppPay = isOldDirect ? await findMatchingSupplierContraPayment(trx, oldPay) : null;
+    const custRow = await trx('customers').where({ id: oldPay.customer_id }).select('id', 'name', 'city').first();
+    const customerLabel = formatCounterpartyLabel(custRow?.name, custRow?.city);
+
+    let contraSupplierId: string | null = null;
+    let contraSupplierName: string | null = null;
+    let contraSupplierCity: string | null = null;
+
+    if (isNewDirect) {
+      contraSupplierId = input.supplier_id !== undefined
+        ? (input.supplier_id || null)
+        : (oldPay.contra_supplier_id || mirroredSuppPay?.supplier_id || null);
+
+      if (!contraSupplierId) {
+        throw new ValidationError('Target supplier is required for Direct to Supplier payment');
+      }
+
+      const suppRow = await trx('suppliers')
+        .where({ id: contraSupplierId })
+        .select('id', 'name', 'city')
+        .first();
+      if (!suppRow) {
+        throw new NotFoundError('Target supplier');
+      }
+      contraSupplierName = suppRow.name || null;
+      contraSupplierCity = suppRow.city || null;
+
+      const suppLabel = formatCounterpartyLabel(contraSupplierName, contraSupplierCity);
+      const rawNotes = input.notes !== undefined ? input.notes : oldPay.notes;
+      const cleanedNotes = cleanContraNotes(rawNotes, 'DIRECT_TO_SUPPLIER', contraSupplierName, contraSupplierCity);
+      const finalNotes = cleanedNotes || (suppLabel ? `Direct payment sent to ${suppLabel}` : oldPay.notes);
+
+      const updateFields: Record<string, any> = {
+        invoice_id: newInvoiceId || null,
+        payment_date: newDate,
+        amount: newAmount,
+        payment_method: 'DIRECT_TO_SUPPLIER',
+        bank_account_id: null,
+        cheque_number: null,
+        cheque_bank_name: null,
+        cheque_due_date: null,
+        cheque_status: 'CLEARED',
+        notes: finalNotes,
+        updated_at: new Date(),
+      };
+      if (hasCustContraCols) {
+        updateFields.contra_supplier_id = contraSupplierId;
+        updateFields.counterparty_name = contraSupplierName;
+        updateFields.counterparty_city = contraSupplierCity;
+      }
+
+      await trx('customer_payments').where('id', paymentId).update(updateFields);
+
+      // Update or create mirrored CONTRA_CUSTOMER row in supplier_payments
+      const hasSuppContraCols = await trx.schema.hasColumn('supplier_payments', 'contra_customer_id');
+      if (mirroredSuppPay) {
+        const invTagMatch = String(mirroredSuppPay.notes || '').match(/\(Invoice #[^)]+\)/i);
+        const mirroredNotes = input.notes !== undefined
+          ? (input.notes || `Direct settlement received from ${customerLabel || 'Customer'}${invTagMatch ? ` ${invTagMatch[0]}` : ''}`)
+          : cleanContraNotes(mirroredSuppPay.notes, 'CONTRA_CUSTOMER', custRow?.name, custRow?.city) ||
+            `Direct settlement received from ${customerLabel || 'Customer'}${invTagMatch ? ` ${invTagMatch[0]}` : ''}`;
+
+        const suppUpdate: Record<string, any> = {
+          supplier_id: contraSupplierId,
+          payment_date: newDate,
+          amount: newAmount,
+          notes: mirroredNotes,
+          updated_at: new Date(),
+        };
+        if (hasSuppContraCols) {
+          suppUpdate.contra_customer_id = oldPay.customer_id;
+          suppUpdate.counterparty_name = custRow?.name || null;
+          suppUpdate.counterparty_city = custRow?.city || null;
+        }
+        await trx('supplier_payments').where('id', mirroredSuppPay.id).update(suppUpdate);
+        if (mirroredSuppPay.purchase_invoice_id) {
+          await reconcilePurchaseInvoiceStatus(trx, mirroredSuppPay.purchase_invoice_id);
+        }
+      } else {
+        await recordDirectToSupplierContraPayment(trx, {
+          supplierId: contraSupplierId,
+          amount: newAmount,
+          paymentDate: newDate,
+          notes: `Direct settlement received from ${customerLabel || 'Customer'}`,
+          userId: userId || oldPay.created_by || null,
+          customerId: oldPay.customer_id,
+          customerName: custRow?.name || null,
+          customerCity: custRow?.city || null,
+        });
+      }
+    } else {
+      // If previously DIRECT_TO_SUPPLIER and now non-contra, remove mirrored supplier_payments row
+      if (mirroredSuppPay) {
+        const suppInvIds = new Set<string>();
+        if (mirroredSuppPay.purchase_invoice_id) suppInvIds.add(mirroredSuppPay.purchase_invoice_id);
+        const hasSuppAlloc = await trx.schema.hasTable('supplier_payment_allocations');
+        if (hasSuppAlloc) {
+          const sAllocs = await trx('supplier_payment_allocations').where('payment_id', mirroredSuppPay.id).select('purchase_invoice_id');
+          for (const a of sAllocs) if (a.purchase_invoice_id) suppInvIds.add(a.purchase_invoice_id);
+          await trx('supplier_payment_allocations').where('payment_id', mirroredSuppPay.id).delete();
+        }
+        await trx('supplier_payments').where('id', mirroredSuppPay.id).delete();
+        for (const pInvId of suppInvIds) {
+          await reconcilePurchaseInvoiceStatus(trx, pInvId);
+        }
+      }
+
+      const nextPaymentType = newInvoiceId
+        ? 'INVOICE_SETTLEMENT'
+        : (oldPay.payment_type === 'ADVANCE_DEPOSIT' ? 'ADVANCE_DEPOSIT' : 'INVOICE_SETTLEMENT');
+
+      const updateFields: Record<string, any> = {
+        invoice_id: newInvoiceId || null,
+        payment_date: newDate,
+        amount: newAmount,
+        payment_method: newMethod,
+        bank_account_id: newBankId,
+        notes: input.notes !== undefined ? (input.notes || null) : oldPay.notes,
+        cheque_number: isCheque ? (input.cheque_number ?? oldPay.cheque_number ?? null) : null,
+        cheque_bank_name: isCheque ? (input.cheque_bank_name ?? oldPay.cheque_bank_name ?? null) : null,
+        cheque_due_date: isCheque ? (input.cheque_due_date ?? oldPay.cheque_due_date ?? null) : null,
+        cheque_status: newChequeStatus,
+        payment_type: nextPaymentType,
+        updated_at: new Date(),
+      };
+      if (hasCustContraCols) {
+        updateFields.contra_supplier_id = null;
+        updateFields.counterparty_name = null;
+        updateFields.counterparty_city = null;
+      }
+
+      await trx('customer_payments').where('id', paymentId).update(updateFields);
+
+      if (isCheque && hasIncomingPdcs) {
+        await trx('incoming_pdcs').insert({
+          payment_id: oldPay.id,
+          customer_id: oldPay.customer_id,
+          destination_bank_account_id: newBankId || null,
+          cheque_number: input.cheque_number || oldPay.cheque_number || 'CHQ-UNKNOWN',
+          cheque_bank_name: input.cheque_bank_name || oldPay.cheque_bank_name || 'Customer Bank',
+          cheque_due_date: input.cheque_due_date || oldPay.cheque_due_date || newDate,
+          amount: newAmount,
+          status: newChequeStatus,
+          notes: input.notes !== undefined ? (input.notes || null) : oldPay.notes,
+          created_by: userId || oldPay.created_by || null,
+        });
+      }
+
+      if (isCash && hasCdl) {
+        await trx('cash_drawer_ledger').insert({
+          type: 'INFLOW',
+          amount: newAmount,
+          reference_id: oldPay.id,
+          description: `Customer Cash Payment (${oldPay.payment_number})`,
+          transaction_date: newDate,
+          created_by: userId || oldPay.created_by || null,
+        });
+      } else if ((isBank || (isCheque && newChequeStatus === 'CLEARED')) && newBankId) {
+        await trx('bank_accounts').where('id', newBankId).increment('current_balance', newAmount);
+        if (hasBankTx) {
+          await trx('bank_transactions').insert({
+            bank_account_id: newBankId,
+            transaction_type: 'DEPOSIT',
+            type: 'INFLOW',
+            amount: newAmount,
+            source_type: 'PAYMENT',
+            source: 'PAYMENT',
+            reference_id: oldPay.id,
+            description: `Customer Bank Payment (${oldPay.payment_number})`,
+            transaction_date: newDate,
+            category: 'SALES',
+            created_by: userId || oldPay.created_by || null,
+          });
+        }
+      }
+    }
+
+    if (newInvoiceId || (oldPay.payment_type !== 'ADVANCE_DEPOSIT' && isNewDirect) || oldPay.payment_type === 'INVOICE_SETTLEMENT') {
+      await allocatePaymentToInvoices(trx, paymentId, newAmount, oldPay.customer_id, newInvoiceId);
+    }
+
+    for (const invId of affectedSalesInvoiceIds) {
+      await reconcileSalesInvoiceStatus(trx, invId);
+    }
+
+    return await findCustomerPaymentByIdInTrx(trx, paymentId);
+  });
+}
+
+export async function deletePayment(paymentId: string) {
+  return await db.transaction(async (trx: Knex.Transaction) => {
+    const oldPay = await trx('customer_payments').where('id', paymentId).forUpdate().first();
+    if (!oldPay) {
+      throw new NotFoundError('Customer payment');
+    }
+
+    const oldAmt = Number(oldPay.amount || 0);
+    const affectedSalesInvoiceIds = new Set<string>();
+    if (oldPay.invoice_id) affectedSalesInvoiceIds.add(oldPay.invoice_id);
+    if (oldPay.linked_invoice_id) affectedSalesInvoiceIds.add(oldPay.linked_invoice_id);
+
+    const hasAllocTable = await trx.schema.hasTable('payment_allocations');
+    if (hasAllocTable) {
+      const oldAllocs = await trx('payment_allocations').where('payment_id', paymentId).select('invoice_id');
+      for (const a of oldAllocs) if (a.invoice_id) affectedSalesInvoiceIds.add(a.invoice_id);
+      await trx('payment_allocations').where('payment_id', paymentId).delete();
+    }
+
+    const hasIncomingPdcs = await trx.schema.hasTable('incoming_pdcs');
+    if (hasIncomingPdcs) {
+      await trx('incoming_pdcs').where('payment_id', paymentId).delete();
+    }
+
+    // Reverse liquidity side effects
+    const oldMethodUpper = String(oldPay.payment_method || 'CASH').toUpperCase();
+    const oldWasBankFlow =
+      Boolean(oldPay.bank_account_id) &&
+      (oldMethodUpper === 'BANK' ||
+        oldMethodUpper === 'BANK_TRANSFER' ||
+        ((oldMethodUpper === 'CHEQUE' || oldMethodUpper === 'PDC') && oldPay.cheque_status === 'CLEARED'));
+
+    if (oldWasBankFlow && oldAmt !== 0) {
+      await trx('bank_accounts').where('id', oldPay.bank_account_id).decrement('current_balance', oldAmt);
+    }
+
+    const hasCdl = await trx.schema.hasTable('cash_drawer_ledger');
+    if (hasCdl) {
+      await trx('cash_drawer_ledger').where('reference_id', oldPay.id).delete();
+    }
+    const hasBankTx = await trx.schema.hasTable('bank_transactions');
+    if (hasBankTx) {
+      await trx('bank_transactions').where('reference_id', oldPay.id).delete();
+    }
+
+    let matchedCounterpartySupplierId: string | null = oldPay.contra_supplier_id || null;
+    if (oldMethodUpper === 'DIRECT_TO_SUPPLIER') {
+      const mirroredSuppPay = await findMatchingSupplierContraPayment(trx, oldPay);
+      if (mirroredSuppPay) {
+        matchedCounterpartySupplierId = mirroredSuppPay.supplier_id;
+        const suppInvIds = new Set<string>();
+        if (mirroredSuppPay.purchase_invoice_id) suppInvIds.add(mirroredSuppPay.purchase_invoice_id);
+        const hasSuppAlloc = await trx.schema.hasTable('supplier_payment_allocations');
+        if (hasSuppAlloc) {
+          const sAllocs = await trx('supplier_payment_allocations').where('payment_id', mirroredSuppPay.id).select('purchase_invoice_id');
+          for (const a of sAllocs) if (a.purchase_invoice_id) suppInvIds.add(a.purchase_invoice_id);
+          await trx('supplier_payment_allocations').where('payment_id', mirroredSuppPay.id).delete();
+        }
+        await trx('supplier_payments').where('id', mirroredSuppPay.id).delete();
+        for (const pInvId of suppInvIds) {
+          await reconcilePurchaseInvoiceStatus(trx, pInvId);
+        }
+      }
+    }
+
+    await trx('customer_payments').where('id', paymentId).delete();
+
+    for (const invId of affectedSalesInvoiceIds) {
+      await reconcileSalesInvoiceStatus(trx, invId);
+    }
+
+    return {
+      deletedId: paymentId,
+      customer_id: oldPay.customer_id,
+      contra_supplier_id: matchedCounterpartySupplierId,
+    };
+  });
 }
 
 export async function createRefund(data: { customer_id: string; amount: number; source: string; notes?: string; linked_invoice_id?: string | null }, userId?: string) {

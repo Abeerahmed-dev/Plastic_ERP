@@ -2,6 +2,7 @@ import type { Knex } from 'knex';
 import db from '../../db/knex';
 import { CreateCustomerInput, UpdateCustomerInput, CustomerQuery } from './customers.schemas';
 import { ValidationError } from '../../shared/errors';
+import { enrichCustomerContraRows } from '../payments/tripartite-contra.helper';
 
 export interface CustomerRow {
   id: string;
@@ -17,6 +18,8 @@ export interface CustomerRow {
   opening_balance: number;
   is_active: boolean;
   notes: string | null;
+  ledger_note?: string | null;
+  ledgerNote?: string | null;
   created_by: string | null;
   created_at: Date;
   updated_at: Date;
@@ -288,6 +291,8 @@ export async function findAllCustomers(query: CustomerQuery): Promise<{
         opening_balance: Number(customer.opening_balance || 0),
         is_active: customer.is_active,
         notes: customer.notes ?? null,
+        ledger_note: customer.ledger_note ?? null,
+        ledgerNote: customer.ledger_note ?? null,
         created_by: customer.created_by ?? null,
         created_at: customer.created_at,
         updated_at: customer.updated_at,
@@ -318,6 +323,8 @@ export async function findCustomerById(id: string): Promise<CustomerWithBalance 
   const net_lifetime_volume_kg = await computeNetLifetimeVolumeKg(id);
   return {
     ...row,
+    ledger_note: row.ledger_note ?? null,
+    ledgerNote: row.ledger_note ?? null,
     outstanding: details.outstanding_balance,
     outstanding_balance: details.outstanding_balance,
     advance: details.advance_credit,
@@ -419,11 +426,21 @@ export async function updateCustomer(
     throw new ValidationError("Cannot change customer type of 'Walk-in Cash Customer'");
   }
 
+  const rawNote = data.ledger_note !== undefined ? data.ledger_note : (data as any).ledgerNote;
   const updatePayload: Record<string, any> = {
     ...data,
     email: data.email || null,
     updated_at: new Date(),
   };
+  delete updatePayload.ledgerNote;
+  if (rawNote !== undefined) {
+    const hasCol = await db.schema.hasColumn('customers', 'ledger_note');
+    if (hasCol) {
+      updatePayload.ledger_note = rawNote && String(rawNote).trim().length > 0 ? String(rawNote).trim() : null;
+    } else {
+      delete updatePayload.ledger_note;
+    }
+  }
 
   if (data.opening_balance !== undefined) {
     updatePayload.opening_balance = Number(data.opening_balance || 0);
@@ -435,6 +452,20 @@ export async function updateCustomer(
     .returning('*');
 
   if (!row) return undefined;
+  return findCustomerById(id);
+}
+
+export async function updateCustomerLedgerNote(
+  id: string,
+  ledgerNote: string | null | undefined,
+): Promise<CustomerWithBalance | undefined> {
+  const cleaned = ledgerNote && String(ledgerNote).trim().length > 0 ? String(ledgerNote).trim() : null;
+  const hasCol = await db.schema.hasColumn('customers', 'ledger_note');
+  if (hasCol) {
+    await db('customers')
+      .where({ id })
+      .update({ ledger_note: cleaned, updated_at: new Date() });
+  }
   return findCustomerById(id);
 }
 
@@ -464,6 +495,11 @@ export interface StatementEntry {
   balance: number;
   payment_method?: string | null;
   notes?: string | null;
+  contra_supplier_id?: string | null;
+  counterparty_name?: string | null;
+  counterparty_city?: string | null;
+  supplier_name?: string | null;
+  supplier_city?: string | null;
 }
 
 export type LedgerEntry = StatementEntry;
@@ -484,6 +520,11 @@ export async function getCustomerStatement(id: string, trx: Knex.Transaction | K
     credit: number;
     payment_method: string | null;
     notes: string | null;
+    contra_supplier_id?: string | null;
+    counterparty_name?: string | null;
+    counterparty_city?: string | null;
+    supplier_name?: string | null;
+    supplier_city?: string | null;
   }> = [];
 
   // 1. Invoices & Credit Notes
@@ -530,13 +571,47 @@ export async function getCustomerStatement(id: string, trx: Knex.Transaction | K
   }
 
   // 2. Customer Payments, Advances & Cash Refunds
-  const payments = await trx('customer_payments')
-    .where('customer_id', id)
-    .select('id', 'payment_date', 'payment_number', 'amount', 'payment_type', 'payment_method', 'notes', 'cheque_status', 'created_at');
+  const hasCustContraCols = await trx.schema.hasColumn('customer_payments', 'contra_supplier_id');
+  const rawPayments = await trx('customer_payments as cp')
+    .modify((qb: Knex.QueryBuilder) => {
+      if (hasCustContraCols) {
+        qb.leftJoin('suppliers as cs', 'cp.contra_supplier_id', 'cs.id');
+      }
+    })
+    .where('cp.customer_id', id)
+    .select(
+      'cp.id',
+      'cp.payment_date',
+      'cp.payment_number',
+      'cp.amount',
+      'cp.payment_type',
+      'cp.payment_method',
+      'cp.notes',
+      'cp.cheque_status',
+      'cp.created_at',
+      ...(hasCustContraCols
+        ? [
+            'cp.contra_supplier_id',
+            'cp.counterparty_name',
+            'cp.counterparty_city',
+            'cs.name as cs_name',
+            'cs.city as cs_city',
+          ]
+        : [])
+    );
+
+  const payments = await enrichCustomerContraRows(rawPayments, trx);
 
   for (const pay of payments) {
     const amt = Number(pay.amount);
     const payDate = pay.payment_date ? new Date(pay.payment_date) : (pay.created_at ? new Date(pay.created_at) : new Date());
+    const contraFields = {
+      contra_supplier_id: pay.contra_supplier_id || null,
+      counterparty_name: pay.counterparty_name || null,
+      counterparty_city: pay.counterparty_city || null,
+      supplier_name: pay.supplier_name || null,
+      supplier_city: pay.supplier_city || null,
+    };
 
     if (pay.cheque_status === 'BOUNCED') {
       rawEntries.push({
@@ -551,6 +626,7 @@ export async function getCustomerStatement(id: string, trx: Knex.Transaction | K
         credit: 0,
         payment_method: pay.payment_method || null,
         notes: 'Bounced Cheque',
+        ...contraFields,
       });
       continue;
     }
@@ -569,6 +645,7 @@ export async function getCustomerStatement(id: string, trx: Knex.Transaction | K
         credit: 0,
         payment_method: pay.payment_method || null,
         notes: pay.notes || 'Cash Refund from Advance Wallet',
+        ...contraFields,
       });
     } else if (pay.payment_type === 'ADVANCE_DEPOSIT') {
       // Advance Deposit: debit: 0, credit: amount
@@ -584,6 +661,7 @@ export async function getCustomerStatement(id: string, trx: Knex.Transaction | K
         credit: amt,
         payment_method: pay.payment_method || null,
         notes: pay.notes || 'Advance Deposit to Wallet',
+        ...contraFields,
       });
     } else {
       // Payment (Receipt): debit: 0, credit: amount
@@ -599,6 +677,7 @@ export async function getCustomerStatement(id: string, trx: Knex.Transaction | K
         credit: amt,
         payment_method: pay.payment_method || null,
         notes: pay.notes || null,
+        ...contraFields,
       });
     }
   }
@@ -657,6 +736,11 @@ export async function getCustomerStatement(id: string, trx: Knex.Transaction | K
       balance: running_balance,
       payment_method: t.payment_method,
       notes: t.notes,
+      contra_supplier_id: t.contra_supplier_id ?? null,
+      counterparty_name: t.counterparty_name ?? null,
+      counterparty_city: t.counterparty_city ?? null,
+      supplier_name: t.supplier_name ?? null,
+      supplier_city: t.supplier_city ?? null,
     });
   }
 

@@ -4,6 +4,7 @@ import { CreateExchangeInput, ExchangeQuery } from './exchanges.schemas';
 import { NotFoundError, ValidationError, InsufficientStockError } from '../../shared/errors';
 import { restoreInventoryBucketsLifo } from '../invoices/invoices.repository';
 import { estimateOverdraftCogs } from '../../shared/overdraftPricing';
+import { isPcsUnit, isWholeNumberQty, normalizeProductUnit } from '../../shared/productUnit';
 
 export interface ProductExchangeRow {
   id: string;
@@ -276,9 +277,14 @@ async function executeInvoiceExchange(
 
   const newCategory = await trx('categories').where({ id: newProduct.category_id }).first();
   const bagWeight = Number(newCategory?.bag_weight_kg || 25.0);
-  const newSelectedUnit = payload.selected_unit || 'KG';
-  const newUnitMultiplier =
-    newSelectedUnit.toLowerCase() === 'bag' || newSelectedUnit.toLowerCase() === 'bora'
+  const newProductBaseUnit = normalizeProductUnit(newProduct.base_unit);
+  if (newProductBaseUnit === 'PCS' && !isWholeNumberQty(newQty)) {
+    throw new ValidationError(`"${newProduct.name}" is tracked in Pieces (PCS), so quantity must be a whole number.`);
+  }
+  const newSelectedUnit = newProductBaseUnit === 'PCS' ? 'PCS' : (payload.selected_unit || 'KG');
+  const newUnitMultiplier = newProductBaseUnit === 'PCS'
+    ? 1.0
+    : newSelectedUnit.toLowerCase() === 'bag' || newSelectedUnit.toLowerCase() === 'bora'
       ? bagWeight
       : 1.0;
   const newRequiredKg = newQty * newUnitMultiplier;
@@ -706,6 +712,13 @@ async function executeStandaloneExchange(
     throw new ValidationError(
       `Incoming product "${receivedProduct.name}" is deactivated and cannot be exchanged.`,
     );
+  }
+
+  if (isPcsUnit(givenProduct.base_unit) && !isWholeNumberQty(givenQuantity)) {
+    throw new ValidationError(`"${givenProduct.name}" is tracked in Pieces (PCS), so outgoing quantity must be a whole number.`);
+  }
+  if (isPcsUnit(receivedProduct.base_unit) && !isWholeNumberQty(Number(payload.received_quantity || 0))) {
+    throw new ValidationError(`"${receivedProduct.name}" is tracked in Pieces (PCS), so incoming quantity must be a whole number.`);
   }
 
   // ─────────────────────────────────────────────────────────────────────────────

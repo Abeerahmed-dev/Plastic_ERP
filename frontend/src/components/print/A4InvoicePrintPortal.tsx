@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { A4SalesInvoice } from './A4SalesInvoice';
+import { getProductUnit } from '../../utils/productUnit';
 
 export interface A4InvoicePrintPortalProps {
   invoice: any | null;
@@ -13,6 +14,8 @@ export function prepareInvoiceForPrint(invoice: any, allProducts: any[] = []): a
 
   const enrichedItems = (invoice.items || []).map((item: any) => {
     const prod = allProducts.find((p) => p.id === item.product_id);
+    const resolvedBaseUnit = item.base_unit || prod?.base_unit || prod?.uom_abbreviation;
+    const resolvedUnit = resolvedBaseUnit ? getProductUnit({ base_unit: resolvedBaseUnit }) : (item.selected_unit || 'KG');
     return {
       ...item,
       product_name: item.product_name || item.name || prod?.name || 'Product',
@@ -20,6 +23,8 @@ export function prepareInvoiceForPrint(invoice: any, allProducts: any[] = []): a
       product_code: item.product_code || item.code || prod?.code,
       size: item.size || item.product_size || prod?.size || '',
       category: item.category || prod?.category_name || prod?.category,
+      base_unit: resolvedBaseUnit || resolvedUnit,
+      selected_unit: resolvedUnit === 'PCS' ? 'PCS' : (item.selected_unit || resolvedUnit),
       bag_weight_kg: Number(item.bag_weight_kg || item.category_bag_weight_kg || prod?.bag_weight_kg || 25),
     };
   });
@@ -38,6 +43,12 @@ export function prepareInvoiceForPrint(invoice: any, allProducts: any[] = []): a
     customer_code: invoice.customer_code || invoice.customer?.code || (resolvedWalkIn ? 'WALK-IN' : undefined),
     customer_phone: invoice.customer_phone || invoice.customer?.phone,
     customer_city: invoice.customer_city || invoice.customer?.city || invoice.city,
+    payment_method: invoice.payment_method || invoice.paymentMethod || undefined,
+    supplier_id: invoice.supplier_id ?? null,
+    supplier_name: invoice.supplier_name || invoice.counterparty_name || undefined,
+    supplier_city: invoice.supplier_city ?? invoice.counterparty_city ?? null,
+    counterparty_name: invoice.counterparty_name || invoice.supplier_name || undefined,
+    counterparty_city: invoice.counterparty_city ?? invoice.supplier_city ?? null,
     transport: invoice.transport ?? null,
     slip_charges: invoice.slip_charges !== undefined ? Number(invoice.slip_charges) : 0,
     cartage_badana: invoice.cartage_badana !== undefined ? Number(invoice.cartage_badana) : 0,

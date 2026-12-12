@@ -14,6 +14,13 @@ export const createCustomerSchema = z.object({
   opening_balance: z.coerce.number().min(0).default(0),
   opening_advance: z.coerce.number().min(0).default(0),
   notes: z.string().optional().nullable(),
+  ledger_note: z.string().optional().nullable(),
+  ledgerNote: z.string().optional().nullable(),
+});
+
+export const ledgerNoteSchema = z.object({
+  ledger_note: z.string().optional().nullable(),
+  ledgerNote: z.string().optional().nullable(),
 });
 
 export const updateCustomerSchema = createCustomerSchema
@@ -42,4 +49,5 @@ export const customerQuerySchema = z.object({
 
 export type CreateCustomerInput = z.infer<typeof createCustomerSchema>;
 export type UpdateCustomerInput = z.infer<typeof updateCustomerSchema>;
+export type LedgerNoteInput = z.infer<typeof ledgerNoteSchema>;
 export type CustomerQuery = z.infer<typeof customerQuerySchema>;

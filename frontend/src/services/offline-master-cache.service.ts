@@ -1,6 +1,12 @@
 import { isOfflineOrNetworkError, isNavigatorOffline } from '../utils/networkError';
 
-export type MasterCacheKey = 'pos_products' | 'all_products' | 'customers' | 'bank_accounts';
+export type MasterCacheKey =
+  | 'pos_products'
+  | 'all_products'
+  | 'customers'
+  | 'suppliers'
+  | 'bank_accounts'
+  | (string & {});
 
 interface CacheEntry<T = any> {
   key: MasterCacheKey;
@@ -101,30 +107,26 @@ class OfflineMasterCacheService {
   }
 
   /**
-   * Adjusts cached product stock locally when an offline sale or invoice is created
-   * so page reloads while offline continue showing reduced shelf quantities.
+   * Adjusts cached product stock locally by signed KG/PCS deltas (negative deducts, positive adds)
    */
-  public async adjustCachedProductStock(
-    items: Array<{ product_id: string; quantity: number; selected_unit?: string }>
+  public async adjustCachedProductStockSigned(
+    deltas: Array<{ product_id: string; delta_kg: number }>
   ): Promise<void> {
-    if (!Array.isArray(items) || items.length === 0) return;
+    if (!Array.isArray(deltas) || deltas.length === 0) return;
+
+    const deltaMap = new Map<string, number>();
+    for (const d of deltas) {
+      if (!d?.product_id) continue;
+      deltaMap.set(d.product_id, (deltaMap.get(d.product_id) || 0) + Number(d.delta_kg || 0));
+    }
 
     const applyToList = (list: any[]) => {
       if (!Array.isArray(list)) return list;
       return list.map((prod: any) => {
-        const matchingItems = items.filter((it) => it.product_id === prod.id);
-        if (matchingItems.length === 0) return prod;
-
-        let deltaKg = 0;
-        for (const it of matchingItems) {
-          const unit = String(it.selected_unit || 'KG').toLowerCase();
-          const bagWeight = Number(prod.bag_weight_kg || 25);
-          const mult = unit === 'bag' || unit === 'bora' ? bagWeight : 1;
-          deltaKg += (Number(it.quantity) || 0) * mult;
-        }
-
+        const delta = deltaMap.get(prod.id);
+        if (delta === undefined || delta === 0) return prod;
         const currentKg = Number(prod.total_stock_kg ?? prod.current_stock ?? 0);
-        const nextKg = Math.max(0, Math.round((currentKg - deltaKg) * 1000) / 1000);
+        const nextKg = Math.max(0, Math.round((currentKg + delta) * 1000) / 1000);
         return {
           ...prod,
           total_stock_kg: nextKg,
@@ -139,6 +141,32 @@ class OfflineMasterCacheService {
         await this.set(key, applyToList(entry.data));
       }
     }
+  }
+
+  /**
+   * Adjusts cached product stock locally when an offline sale or invoice is created
+   * so page reloads while offline continue showing reduced shelf quantities.
+   */
+  public async adjustCachedProductStock(
+    items: Array<{ product_id: string; quantity: number; selected_unit?: string }>
+  ): Promise<void> {
+    if (!Array.isArray(items) || items.length === 0) return;
+
+    const entry = (await this.get<any[]>('all_products')) || (await this.get<any[]>('pos_products'));
+    const productsList = Array.isArray(entry?.data) ? entry.data : [];
+
+    const deltas = items.map((it) => {
+      const prod = productsList.find((p: any) => p.id === it.product_id);
+      const unit = String(it.selected_unit || prod?.base_unit || 'KG').toLowerCase();
+      const bagWeight = Number(prod?.bag_weight_kg || 25);
+      const mult = unit !== 'pcs' && (unit === 'bag' || unit === 'bora') ? bagWeight : 1;
+      return {
+        product_id: it.product_id,
+        delta_kg: -((Number(it.quantity) || 0) * mult),
+      };
+    });
+
+    await this.adjustCachedProductStockSigned(deltas);
   }
 }
 

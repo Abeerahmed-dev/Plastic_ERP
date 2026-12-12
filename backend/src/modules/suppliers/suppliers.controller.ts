@@ -3,9 +3,17 @@ import { ok } from '../../shared/apiResponse';
 import {
   createSupplierSchema,
   updateSupplierSchema,
+  supplierLedgerNoteSchema,
   supplierQuerySchema,
 } from './suppliers.schemas';
 import * as suppliersService from './suppliers.service';
+import {
+  getPartyNotesLedger,
+  addManualPartyNote,
+  updateManualPartyNote,
+  deleteManualPartyNote,
+  updateInvoiceNote,
+} from '../shared/party-notes.repository';
 
 export async function listSuppliersController(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
@@ -74,6 +82,17 @@ export async function getSupplierRefundableCreditsController(req: Request, res: 
   }
 }
 
+export async function updateSupplierLedgerNoteController(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const parsed = supplierLedgerNoteSchema.parse(req.body || {});
+    const noteValue = parsed.ledgerNote !== undefined ? parsed.ledgerNote : parsed.ledger_note;
+    const supplier = await suppliersService.saveSupplierLedgerNote(req.params.id, noteValue);
+    res.status(200).json(ok(supplier));
+  } catch (error: any) {
+    next(error);
+  }
+}
+
 export async function recordSupplierPaymentController(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
     const payload = req.body;
@@ -128,6 +147,45 @@ export async function recordSupplierPaymentController(req: Request, res: Respons
   } catch (error: any) {
     next(error);
   }
+}
+
+export async function getSupplierNotesLedgerController(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const data = await getPartyNotesLedger('supplier', req.params.id);
+    res.status(200).json(ok(data));
+  } catch (err) { next(err); }
+}
+
+export async function addSupplierNoteController(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const { note, noteDate } = req.body ?? {};
+    const userId = (req as Request & { user?: { id?: string } }).user?.id ?? null;
+    const data = await addManualPartyNote('supplier', req.params.id, String(note ?? ''), noteDate, userId);
+    res.status(201).json(ok(data));
+  } catch (err) { next(err); }
+}
+
+export async function updateSupplierNoteController(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const { note, noteDate } = req.body ?? {};
+    const data = await updateManualPartyNote(req.params.noteId, String(note ?? ''), noteDate);
+    res.status(200).json(ok(data));
+  } catch (err) { next(err); }
+}
+
+export async function deleteSupplierNoteController(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    await deleteManualPartyNote(req.params.noteId);
+    res.status(200).json(ok({ deleted: true }));
+  } catch (err) { next(err); }
+}
+
+export async function updateSupplierInvoiceNoteController(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const { note } = req.body ?? {};
+    await updateInvoiceNote('supplier', req.params.invoiceId, note ?? null);
+    res.status(200).json(ok({ updated: true }));
+  } catch (err) { next(err); }
 }
 
 

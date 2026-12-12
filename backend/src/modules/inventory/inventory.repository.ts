@@ -1,10 +1,12 @@
 import db from '../../db/knex';
+import { normalizeProductUnit, ProductBaseUnit } from '../../shared/productUnit';
 
 export interface LowStockVariant {
   id: string;
   name: string;
   code: string;
   size: string;
+  base_unit: ProductBaseUnit;
   total_stock_kg: number;
   low_stock_threshold: number;
   deficit_kg: number;
@@ -26,6 +28,7 @@ export async function findLowStockVariants(): Promise<LowStockVariant[]> {
       'p.name',
       'p.code',
       'p.size',
+      'p.base_unit',
       'p.total_stock_kg',
       'p.low_stock_threshold',
       'p.cost_price',
@@ -45,6 +48,7 @@ export async function findLowStockVariants(): Promise<LowStockVariant[]> {
       name: r.name,
       code: r.code,
       size: r.size || 'Standard',
+      base_unit: normalizeProductUnit(r.base_unit),
       total_stock_kg: Math.round(totalStock * 100) / 100,
       low_stock_threshold: Math.round(threshold * 100) / 100,
       deficit_kg: Math.max(0, Math.round((threshold - totalStock) * 100) / 100),

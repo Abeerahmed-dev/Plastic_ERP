@@ -230,7 +230,7 @@ export const ProcessReturnModal = ({ parentInvoiceId, isOpen, onClose, onSuccess
                             ) : (
                               <input
                                 type="number"
-                                step="0.01"
+                                step={String(item.base_unit || item.selected_unit || '').toUpperCase() === 'PCS' ? '1' : '0.01'}
                                 min={0}
                                 max={item.remaining_quantity}
                                 value={returnQty || ''}

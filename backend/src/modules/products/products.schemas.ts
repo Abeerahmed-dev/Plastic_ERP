@@ -1,4 +1,12 @@
 import { z } from 'zod';
+import { isWholeNumberQty } from '../../shared/productUnit';
+
+const baseUnitSchema = z.preprocess((val) => {
+  if (val === undefined || val === null || String(val).trim() === '') return undefined;
+  const upper = String(val).trim().toUpperCase();
+  if (upper === 'PIECE' || upper === 'PIECES' || upper === 'PC') return 'PCS';
+  return upper;
+}, z.enum(['KG', 'PCS'], { errorMap: () => ({ message: 'Unit must be KG or PCS' }) }));
 
 export const createProductSchema = z.object({
   code: z.string().optional().nullable(),
@@ -6,6 +14,7 @@ export const createProductSchema = z.object({
   name: z.string().min(1, 'Name is required').max(150),
   name_urdu: z.string().optional().nullable(),
   size: z.string().trim().min(1, 'Size/Variant is compulsory').optional().nullable(),
+  base_unit: baseUnitSchema.optional(),
   low_stock_threshold: z.preprocess(
     (val) => (val === '' || val === null || val === undefined || isNaN(Number(val)) ? 0 : Number(val)),
     z.number().min(0, 'Low stock threshold cannot be negative').default(0)
@@ -19,14 +28,42 @@ export const createProductSchema = z.object({
   opening_stock: z.preprocess((val) => (val === '' || val === null || val === undefined || isNaN(Number(val)) ? 0 : Number(val)), z.number().min(0).default(0)).optional(),
   opening_stock_kg: z.preprocess((val) => (val === '' || val === null || val === undefined || isNaN(Number(val)) ? undefined : Number(val)), z.number().min(0)).optional(),
   notes: z.string().optional().nullable(),
+}).superRefine((data, ctx) => {
+  if (data.base_unit === 'PCS') {
+    const stock = data.opening_stock_kg ?? data.opening_stock;
+    if (stock !== undefined && !isWholeNumberQty(Number(stock))) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['opening_stock'],
+        message: 'Opening stock must be a whole number for PCS products',
+      });
+    }
+  }
 });
 
 
-export const updateProductSchema = createProductSchema
-  .partial()
-  .extend({
-    is_active: z.boolean().optional(),
-  });
+export const updateProductSchema = z.object({
+  code: z.string().optional().nullable(),
+  product_code: z.string().optional().nullable(),
+  name: z.string().min(1, 'Name is required').max(150).optional(),
+  name_urdu: z.string().optional().nullable(),
+  size: z.string().trim().min(1, 'Size/Variant is compulsory').optional().nullable(),
+  base_unit: baseUnitSchema.optional(),
+  low_stock_threshold: z.preprocess(
+    (val) => (val === '' || val === null || val === undefined || isNaN(Number(val)) ? undefined : Number(val)),
+    z.number().min(0, 'Low stock threshold cannot be negative')
+  ).optional(),
+  description: z.string().optional().nullable(),
+  category_id: z.string().uuid('Invalid Category ID').optional(),
+  cost_price: z.preprocess((val) => (val === '' || val === null || val === undefined || isNaN(Number(val)) ? undefined : Number(val)), z.number().min(0)).optional(),
+  historical_wac: z.preprocess((val) => (val === '' || val === null || val === undefined || isNaN(Number(val)) ? undefined : Number(val)), z.number().min(0)).optional(),
+  sale_price: z.preprocess((val) => (val === '' || val === null || val === undefined || isNaN(Number(val)) ? undefined : Number(val)), z.number().min(0)).optional(),
+  fixed_retail_price_per_kg: z.preprocess((val) => (val === '' || val === null || val === undefined || isNaN(Number(val)) ? undefined : Number(val)), z.number().min(0)).optional(),
+  opening_stock: z.preprocess((val) => (val === '' || val === null || val === undefined || isNaN(Number(val)) ? undefined : Number(val)), z.number().min(0)).optional(),
+  opening_stock_kg: z.preprocess((val) => (val === '' || val === null || val === undefined || isNaN(Number(val)) ? undefined : Number(val)), z.number().min(0)).optional(),
+  notes: z.string().optional().nullable(),
+  is_active: z.boolean().optional(),
+});
 
 export const updateProductPriceSchema = z.object({
   sale_price: z.preprocess(

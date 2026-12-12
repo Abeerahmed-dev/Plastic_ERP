@@ -1,6 +1,8 @@
 import React from 'react';
 import sabirLogo from '../../assets/sabirlogo.png';
 import { getUrduProductName, getUrduText } from '../../utils/bilingual';
+import { computeUnitTotals, getLineItemUnitLabel } from '../../utils/productUnit';
+import { isContraPaymentMethod, resolveContraCounterparty } from '../../utils/contraFormatters';
 
 interface ThermalReceiptProps {
   data: any;
@@ -80,7 +82,7 @@ export const ThermalReceipt80mm: React.FC<ThermalReceiptProps> = ({ data }) => {
     }
 
     const qty = Number(item.quantity ?? item.qty ?? 1);
-    const unit = item.selected_unit || item.unit || 'KG';
+    const unit = getLineItemUnitLabel(item);
     const rate = Number(item.unit_price ?? item.price ?? 0);
     const total = Number(item.total_price ?? item.total ?? qty * rate);
 
@@ -102,8 +104,15 @@ export const ThermalReceipt80mm: React.FC<ThermalReceiptProps> = ({ data }) => {
   const slipCharges = Number(data.slip_charges || data.slipCharges || 0);
   const netPayable = Number(data.net_invoice_total ?? data.net_total ?? data.total_amount ?? 0);
   const cashTendered = Number(data.paid_amount ?? data.amount_paid ?? data.cash_tendered ?? netPayable);
-  const totalWeight = items.reduce((sum, item) => sum + (Number(item.qty) || 0), 0);
-  const formattedTotalWeight = Number(totalWeight.toFixed(2)).toString();
+  const {
+    formattedTotalWeight,
+    formattedTotalPieces,
+    hasKgItems,
+    hasPcsItems,
+  } = computeUnitTotals(
+    items.map((item) => ({ quantity: item.qty, unit: item.unit })),
+    { convertBagsToKg: false, kgPrecision: 2 }
+  );
   const balanceDue = Number(data.balance_due ?? Math.max(0, netPayable - cashTendered));
   const changeDue = Math.max(0, cashTendered - netPayable);
 
@@ -198,7 +207,7 @@ export const ThermalReceipt80mm: React.FC<ThermalReceiptProps> = ({ data }) => {
           <thead>
             <tr className="border-b border-black text-left">
               <th className="py-1 font-bold text-left">Item</th>
-              <th className="py-1 font-bold text-center w-12">Qty</th>
+              <th className="py-1 font-bold text-center w-16">Qty</th>
               <th className="py-1 font-bold text-right w-12">Rate</th>
               <th className="py-1 font-bold text-right w-14">Total</th>
             </tr>
@@ -215,7 +224,7 @@ export const ThermalReceipt80mm: React.FC<ThermalReceiptProps> = ({ data }) => {
                   )}
                 </td>
                 <td className="py-1.5 text-center whitespace-nowrap font-bold text-[12px]">
-                  {item.qty}
+                  {item.qty} {item.unit}
                 </td>
                 <td className="py-1.5 text-right whitespace-nowrap font-bold text-[12px]">
                   {formatNumber(item.rate)}
@@ -227,12 +236,22 @@ export const ThermalReceipt80mm: React.FC<ThermalReceiptProps> = ({ data }) => {
             ))}
           </tbody>
           <tfoot>
-            <tr className="border-t border-dashed border-black font-bold text-[12px]">
-              <td className="py-1 text-left">Total Weight:</td>
-              <td className="py-1 text-center whitespace-nowrap">{formattedTotalWeight} KG</td>
-              <td></td>
-              <td></td>
-            </tr>
+            {(hasKgItems || !hasPcsItems) && (
+              <tr className="border-t border-dashed border-black font-bold text-[12px]">
+                <td className="py-1 text-left">Total Weight:</td>
+                <td className="py-1 text-center whitespace-nowrap">{formattedTotalWeight} KG</td>
+                <td></td>
+                <td></td>
+              </tr>
+            )}
+            {hasPcsItems && (
+              <tr className={`${hasKgItems ? '' : 'border-t border-dashed border-black '}font-bold text-[12px]`}>
+                <td className="py-1 text-left">Total Pieces:</td>
+                <td className="py-1 text-center whitespace-nowrap">{formattedTotalPieces} PCS</td>
+                <td></td>
+                <td></td>
+              </tr>
+            )}
           </tfoot>
         </table>
 
@@ -257,13 +276,6 @@ export const ThermalReceipt80mm: React.FC<ThermalReceiptProps> = ({ data }) => {
             </div>
           )}
 
-          {slipCharges > 0 && (
-            <div className="flex justify-between text-gray-800">
-              <span>Slip Charges:</span>
-              <span>+Rs. {formatNumber(slipCharges)}</span>
-            </div>
-          )}
-
           <div className="border-t border-black pt-1 my-0.5"></div>
 
           <div className="flex justify-between font-extrabold text-[13px] py-0.5">
@@ -277,6 +289,23 @@ export const ThermalReceipt80mm: React.FC<ThermalReceiptProps> = ({ data }) => {
             <span>Cash Tendered:</span>
             <span>Rs. {formatNumber(cashTendered)}</span>
           </div>
+
+          {isContraPaymentMethod(data.payment_method) && (() => {
+            const { label } = resolveContraCounterparty(data, data.type === 'purchase' ? 'supplier' : 'customer');
+            return (
+              <div className="pt-1 border-t border-dashed border-gray-300">
+                <div className="flex justify-between font-bold">
+                  <span>Payment Method:</span>
+                  <span>{String(data.payment_method).replace(/_/g, ' ')}</span>
+                </div>
+                {label && (
+                  <div className="text-[11px] font-bold text-black mt-0.5">
+                    {label}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {changeDue > 0 && (
             <div className="flex justify-between text-gray-800">

@@ -13,6 +13,8 @@ export interface Product {
   name: string;
   name_urdu?: string | null;
   size?: string | null;
+  base_unit?: 'KG' | 'PCS' | string;
+  uom_abbreviation?: string;
   low_stock_threshold?: number;
   description: string | null;
   category_id: string;
@@ -39,6 +41,7 @@ export interface CreateProductData {
   name: string;
   name_urdu?: string;
   size?: string;
+  base_unit?: 'KG' | 'PCS';
   low_stock_threshold?: number;
   description?: string;
   category_id: string;
@@ -55,6 +58,7 @@ export interface UpdateProductData {
   name?: string;
   name_urdu?: string;
   size?: string;
+  base_unit?: 'KG' | 'PCS';
   low_stock_threshold?: number;
   description?: string;
   category_id?: string;

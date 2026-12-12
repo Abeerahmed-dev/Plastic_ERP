@@ -6,11 +6,17 @@ import {
   getSupplierController,
   createSupplierController,
   updateSupplierController,
+  updateSupplierLedgerNoteController,
   deleteSupplierController,
   getSupplierLedgerController,
   getSupplierStatementController,
   getSupplierRefundableCreditsController,
   recordSupplierPaymentController,
+  getSupplierNotesLedgerController,
+  addSupplierNoteController,
+  updateSupplierNoteController,
+  deleteSupplierNoteController,
+  updateSupplierInvoiceNoteController,
 } from './suppliers.controller';
 
 const router = Router();
@@ -24,6 +30,12 @@ router.post('/payments', requireAuth, verifyRole(['ADMIN', 'OWNER', 'CASHIER']),
 router.post('/:id/payments', requireAuth, verifyRole(['ADMIN', 'OWNER', 'CASHIER']), recordSupplierPaymentController);
 router.post('/', requireAuth, verifyRole(['ADMIN', 'OWNER', 'CASHIER', 'ACCOUNTANT']), createSupplierController);
 router.put('/:id', requireAuth, verifyRole(['ADMIN', 'OWNER', 'ACCOUNTANT']), updateSupplierController);
+router.patch('/:id/ledger-note', requireAuth, verifyRole(['ADMIN', 'OWNER', 'ACCOUNTANT']), updateSupplierLedgerNoteController);
+router.get('/:id/notes', requireAuth, getSupplierNotesLedgerController);
+router.post('/:id/notes', requireAuth, verifyRole(['ADMIN', 'OWNER', 'ACCOUNTANT']), addSupplierNoteController);
+router.patch('/:id/notes/:noteId', requireAuth, verifyRole(['ADMIN', 'OWNER', 'ACCOUNTANT']), updateSupplierNoteController);
+router.delete('/:id/notes/:noteId', requireAuth, verifyRole(['ADMIN', 'OWNER', 'ACCOUNTANT']), deleteSupplierNoteController);
+router.patch('/:id/invoice-notes/:invoiceId', requireAuth, verifyRole(['ADMIN', 'OWNER', 'ACCOUNTANT']), updateSupplierInvoiceNoteController);
 router.delete('/:id', requireAuth, verifyRole(['ADMIN', 'OWNER']), deleteSupplierController);
 
 export default router;

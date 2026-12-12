@@ -12,6 +12,7 @@ import { DateInput } from '../../components/DateInput';
 import { compareProducts, groupProductsByFamily, formatSizeOnly } from '../../utils/productSorting';
 import { invalidatePurchaseQueries } from '../../utils/querySync';
 import { erpSyncBus } from '../../utils/erpSyncBus';
+import { getProductUnit, isWholeNumberQty } from '../../utils/productUnit';
 
 const itemSchema = z.object({
   product_id: z.string().min(1, 'Product is required'),
@@ -152,6 +153,7 @@ export default function PurchaseFormModal({ onClose, onSuccess, initialProductId
 
     const mappedItems = (editingInvoice.items || []).map((item: any) => {
       const prod = products.find((p) => p.id === item.product_id);
+      const isPcs = prod ? getProductUnit(prod) === 'PCS' : false;
       const groupKey = (prod?.name || item.product_name || '').trim().toLowerCase();
       const group = groupedProducts[groupKey];
       const canonicalName = group ? group.name : (prod?.name || item.product_name || '').trim();
@@ -166,7 +168,7 @@ export default function PurchaseFormModal({ onClose, onSuccess, initialProductId
         product_id: item.product_id,
         selected_family_name: canonicalName,
         selected_variant_id: item.product_id,
-        bags_input: stdWeight > 0 ? Number((qty / stdWeight).toFixed(2)) : 1,
+        bags_input: isPcs ? '' : (stdWeight > 0 ? Number((qty / stdWeight).toFixed(2)) : 1),
         quantity: qty,
         unit_price: unitPrice,
         total: itemTotal,
@@ -194,7 +196,8 @@ export default function PurchaseFormModal({ onClose, onSuccess, initialProductId
     if (!editingInvoice && initialProductId && products.length > 0) {
       const p = products.find(prod => prod.id === initialProductId);
       if (p) {
-        const stdWeight = Number(p.bag_weight_kg || 25);
+        const isPcs = getProductUnit(p) === 'PCS';
+        const stdWeight = isPcs ? 1 : Number(p.bag_weight_kg || 25);
         const costPrice = Number(p.cost_price || 0);
         const group = groupedProducts[(p.name || '').trim().toLowerCase()];
         const canonicalName = group ? group.name : (p.name || '').trim();
@@ -202,7 +205,7 @@ export default function PurchaseFormModal({ onClose, onSuccess, initialProductId
           product_id: p.id,
           selected_family_name: canonicalName,
           selected_variant_id: p.id,
-          bags_input: 1,
+          bags_input: isPcs ? '' : 1,
           quantity: stdWeight,
           unit_price: costPrice,
           total: Math.round(stdWeight * costPrice * 100) / 100,
@@ -233,10 +236,11 @@ export default function PurchaseFormModal({ onClose, onSuccess, initialProductId
   const totalBags = Math.round(
     (watchItems || []).reduce((sum, item) => {
       if (!item.product_id && !item.selected_variant_id) return sum;
+      const prod = products.find((p) => p.id === (item.product_id || item.selected_variant_id));
+      if (prod && getProductUnit(prod) === 'PCS') return sum;
       const bagsVal = item.bags_input !== undefined && item.bags_input !== '' && !isNaN(Number(item.bags_input))
         ? Number(item.bags_input)
         : (() => {
-            const prod = products.find((p) => p.id === (item.product_id || item.selected_variant_id));
             const stdWeight = Number(prod?.bag_weight_kg || 25);
             return stdWeight > 0 ? Number(item.quantity || 0) / stdWeight : 0;
           })();
@@ -255,10 +259,19 @@ export default function PurchaseFormModal({ onClose, onSuccess, initialProductId
   const handleProductChange = (index: number, productId: string) => {
     const product = products.find(p => p.id === productId);
     if (product) {
-      const stdWeight = Number(product.bag_weight_kg || 25);
       const unitPrice = Number(product.cost_price || 0);
       setValue(`items.${index}.unit_price`, unitPrice);
 
+      if (getProductUnit(product) === 'PCS') {
+        setValue(`items.${index}.bags_input`, '');
+        setValue(`items.${index}.quantity`, 1);
+        const lineTotal = Math.round(1 * unitPrice * 100) / 100;
+        setValue(`items.${index}.total`, lineTotal);
+        setValue(`items.${index}.total_price`, lineTotal);
+        return;
+      }
+
+      const stdWeight = Number(product.bag_weight_kg || 25);
       const currentBags = watchItems[index]?.bags_input;
       let qty = stdWeight;
       if (currentBags !== undefined && currentBags !== '' && Number(currentBags) > 0) {
@@ -278,6 +291,7 @@ export default function PurchaseFormModal({ onClose, onSuccess, initialProductId
     const numBags = Number(val) || 0;
     const selectedProdId = watchItems[index]?.product_id;
     const selectedProd = products.find(p => p.id === selectedProdId);
+    if (selectedProd && getProductUnit(selectedProd) === 'PCS') return;
     const stdWeight = selectedProd && selectedProd.bag_weight_kg ? Number(selectedProd.bag_weight_kg) : 25;
 
     if (numBags > 0) {
@@ -300,11 +314,11 @@ export default function PurchaseFormModal({ onClose, onSuccess, initialProductId
       setValue(`items.${index}.total`, newTotal);
       setValue(`items.${index}.total_price`, newTotal);
 
-      // Helper sync for bags count if valid standard bag weight exists
+      // Helper sync for bags count if valid standard bag weight exists (KG products only)
       const selectedProdId = watchItems[index]?.product_id || watchItems[index]?.selected_variant_id || '';
       const selectedProd = products.find(p => p.id === selectedProdId);
       const stdWeight = selectedProd && selectedProd.bag_weight_kg ? Number(selectedProd.bag_weight_kg) : 25;
-      if (stdWeight > 0) {
+      if ((!selectedProd || getProductUnit(selectedProd) !== 'PCS') && stdWeight > 0) {
         setValue(`items.${index}.bags_input`, Number((newQty / stdWeight).toFixed(2)));
       }
     }
@@ -414,10 +428,17 @@ export default function PurchaseFormModal({ onClose, onSuccess, initialProductId
   const mutation = useMutation({
     mutationFn: (data: FormData) =>
       editingInvoice?.id
-        ? purchasesService.updateInvoice(editingInvoice.id, data as any)
+        ? purchasesService.updateInvoice(editingInvoice.id, data as any, {
+            oldInvoice: editingInvoice,
+            reference_no: editingInvoice.invoice_number,
+          })
         : purchasesService.createInvoice(data as any),
-    onSuccess: () => {
+    onSuccess: (savedInv: any) => {
       invalidatePurchaseQueries(qc);
+      const suppId = savedInv?.supplier_id || editingInvoice?.supplier_id;
+      if (suppId) {
+        qc.invalidateQueries({ queryKey: ['suppliers', suppId, 'statement'] });
+      }
       erpSyncBus.emit('purchase');
       onSuccess();
       onClose();
@@ -428,6 +449,14 @@ export default function PurchaseFormModal({ onClose, onSuccess, initialProductId
   });
 
   const onSubmit = (data: FormData) => {
+    for (const item of data.items) {
+      const prod = products.find(p => p.id === item.product_id);
+      if (prod && getProductUnit(prod) === 'PCS' && !isWholeNumberQty(Number(item.quantity))) {
+        alert(`"${prod.name}" is tracked in Pieces (PCS), so quantity must be a whole number.`);
+        return;
+      }
+    }
+
     const cleanItems = data.items.map(({ bags_input: _bagsInput, selected_family_name, selected_variant_id: _selectedVariantId, ...rest }) => {
       const qty = Number(rest.quantity || 0);
       const unitPrice = Math.round(Number(rest.unit_price || 0) * 100) / 100;
@@ -437,10 +466,12 @@ export default function PurchaseFormModal({ onClose, onSuccess, initialProductId
 
       const prod = products.find(p => p.id === rest.product_id);
       const resolvedSize = (prod?.size || formatSizeOnly(prod, selected_family_name) || 'Standard').trim();
+      const prodUnit = prod ? getProductUnit(prod) : 'KG';
 
       return {
         ...rest,
         size: resolvedSize,
+        selected_unit: prodUnit,
         quantity: qty,
         unit_price: unitPrice,
         total: itemTotal,
@@ -587,7 +618,7 @@ export default function PurchaseFormModal({ onClose, onSuccess, initialProductId
             <div className="border border-slate-200 rounded-xl overflow-visible shadow-sm">
               <div className="bg-slate-50 px-4 py-3 border-b border-slate-200 flex justify-between items-center rounded-t-xl">
                 <div className="flex items-center gap-3">
-                  <h3 className="font-semibold text-slate-800 text-sm">Line Items (Strict KG Wholesale Model)</h3>
+                  <h3 className="font-semibold text-slate-800 text-sm">Line Items</h3>
                   {hasAnyEmptySize && (
                     <span className="text-xs text-amber-600 font-medium">
                       * Select product & size/variant for all rows to add more or save
@@ -618,8 +649,8 @@ export default function PurchaseFormModal({ onClose, onSuccess, initialProductId
                       <th className="px-4 py-3 w-[26%]">Product</th>
                       <th className="px-4 py-3 w-[24%]">Size / Variant</th>
                       <th className="px-4 py-3 w-24 min-w-[75px] text-center">Bags (Opt.)</th>
-                      <th className="px-4 py-3 w-28">QTY (KG)</th>
-                      <th className="px-4 py-3 w-32">PRICE / KG</th>
+                      <th className="px-4 py-3 w-36 min-w-[130px]">QTY</th>
+                      <th className="px-4 py-3 w-32">RATE / UNIT</th>
                       <th className="px-4 py-3 w-36">TOTAL (PKR)</th>
                       <th className="px-4 py-3 w-12"></th>
                     </tr>
@@ -639,6 +670,7 @@ export default function PurchaseFormModal({ onClose, onSuccess, initialProductId
                       const variantList = group ? [...group.variants].sort(compareProducts) : [];
                       const variantOptions: ComboboxOption[] = variantList.map((p) => {
                         const vStock = Number(p.total_stock_kg ?? p.current_stock ?? 0);
+                        const vUnit = getProductUnit(p);
                         const vBagWeight = Number(p.bag_weight_kg || 25);
                         const vBags = vBagWeight > 0 ? (vStock / vBagWeight).toFixed(1) : '0';
                         const isZero = vStock <= 0;
@@ -646,11 +678,15 @@ export default function PurchaseFormModal({ onClose, onSuccess, initialProductId
                         return {
                           value: p.id,
                           label: sizeLabel,
-                          badge: isZero ? 'Out of Stock' : `${vStock.toLocaleString()} KG`,
-                          subLabel: `Stock: ${vStock.toLocaleString()} KG (${vBags} Bags) • Std: ${vBagWeight.toFixed(2)} KG/bag${p.code ? ` • ${p.code}` : ''}`,
+                          badge: isZero ? 'Out of Stock' : `${vStock.toLocaleString()} ${vUnit}`,
+                          subLabel: vUnit === 'PCS'
+                            ? `Stock: ${vStock.toLocaleString()} PCS • Unit: PCS${p.code ? ` • ${p.code}` : ''}`
+                            : `Stock: ${vStock.toLocaleString()} KG (${vBags} Bags) • Std: ${vBagWeight.toFixed(2)} KG/bag${p.code ? ` • ${p.code}` : ''}`,
                         };
                       });
 
+                      const rowUnit = selectedProd ? getProductUnit(selectedProd) : 'KG';
+                      const isRowPcs = rowUnit === 'PCS';
                       const qty = Number(watchItems[index]?.quantity) || 0;
                       const price = Number(watchItems[index]?.unit_price) || 0;
                       const currentLineTotal = watchItems[index]?.total !== undefined && watchItems[index]?.total !== null && watchItems[index]?.total !== ''
@@ -707,7 +743,9 @@ export default function PurchaseFormModal({ onClose, onSuccess, initialProductId
                             />
                             {selectedProd && (
                               <span className="text-[11px] text-slate-400 font-medium block mt-1">
-                                Std: {Number(selectedProd.bag_weight_kg || 25).toFixed(2)} KG / Bag
+                                {isRowPcs
+                                  ? 'Fixed Unit: Pieces (PCS)'
+                                  : `Std: ${Number(selectedProd.bag_weight_kg || 25).toFixed(2)} KG / Bag`}
                               </span>
                             )}
                             {itemError?.product_id && !!rowFamily && !selectedProdId && (
@@ -720,30 +758,37 @@ export default function PurchaseFormModal({ onClose, onSuccess, initialProductId
                               id={`item-${index}-bags`}
                               type="number"
                               step="0.1"
-                              disabled={!selectedProdId}
-                              placeholder="0"
-                              value={watchItems[index]?.bags_input ?? ''}
+                              disabled={!selectedProdId || isRowPcs}
+                              placeholder={isRowPcs ? '—' : '0'}
+                              value={isRowPcs ? '' : (watchItems[index]?.bags_input ?? '')}
                               onChange={(e) => handleBagsChange(index, e.target.value)}
                               onFocus={(e) => e.target.select()}
                               onKeyDown={(e) => handleRowKeyDown(e, index, 'bags')}
                               className="w-full py-2 px-3 text-sm border border-slate-300 rounded-lg text-slate-900 text-center font-medium bg-white [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none focus:outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed transition"
                             />
-                            <span className="text-[10px] text-slate-400 block mt-1 text-center">Bags helper</span>
+                            <span className="text-[10px] text-slate-400 block mt-1 text-center">
+                              {isRowPcs ? 'N/A (PCS)' : 'Bags helper'}
+                            </span>
                           </td>
 
                           <td className="px-4 py-3 align-top min-w-[120px]">
-                            <input
-                              id={`item-${index}-quantity`}
-                              type="number"
-                              step="0.01"
-                              disabled={!selectedProdId}
-                              placeholder="0.00"
-                              value={watchItems[index]?.quantity ?? ''}
-                              onChange={(e) => handleQuantityChange(index, e.target.value)}
-                              onFocus={(e) => e.target.select()}
-                              onKeyDown={(e) => handleRowKeyDown(e, index, 'quantity')}
-                              className={inputCls(!!itemError?.quantity)}
-                            />
+                            <div className="relative flex items-center">
+                              <input
+                                id={`item-${index}-quantity`}
+                                type="number"
+                                step={isRowPcs ? '1' : '0.01'}
+                                disabled={!selectedProdId}
+                                placeholder={isRowPcs ? '0' : '0.00'}
+                                value={watchItems[index]?.quantity ?? ''}
+                                onChange={(e) => handleQuantityChange(index, e.target.value)}
+                                onFocus={(e) => e.target.select()}
+                                onKeyDown={(e) => handleRowKeyDown(e, index, 'quantity')}
+                                className={`${inputCls(!!itemError?.quantity)} pr-11`}
+                              />
+                              <span className="pointer-events-none absolute right-2.5 text-[11px] font-bold text-slate-500">
+                                {rowUnit}
+                              </span>
+                            </div>
                             {itemError?.quantity && <p className="text-xs text-red-600 mt-1">{itemError.quantity.message}</p>}
                           </td>
 

@@ -1,6 +1,10 @@
 import { Request, Response, NextFunction } from 'express';
 import { ok } from '../../shared/apiResponse';
-import { createSupplierPaymentSchema, paymentQuerySchema } from './supplier-payments.schemas';
+import {
+  createSupplierPaymentSchema,
+  paymentQuerySchema,
+  updateSupplierPaymentSchema,
+} from './supplier-payments.schemas';
 import * as supplierPaymentsService from './supplier-payments.service';
 import { ValidationError } from '../../shared/errors';
 import db from '../../db/knex';
@@ -125,5 +129,23 @@ export async function clearChequeController(req: Request, res: Response, next: N
     const { id } = req.params;
     await supplierPaymentsService.clearCheque(id);
     res.status(200).json(ok({ success: true, message: 'Supplier cheque marked as cleared' }));
+  } catch (err) { next(err); }
+}
+
+export async function updatePaymentController(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const parsed = updateSupplierPaymentSchema.safeParse(req.body);
+    if (!parsed.success) {
+      throw new ValidationError(parsed.error.errors.map((e) => e.message).join(', '));
+    }
+    const updated = await supplierPaymentsService.updateSupplierPayment(req.params.id, parsed.data, req.user?.id);
+    res.status(200).json(ok(updated));
+  } catch (err) { next(err); }
+}
+
+export async function deletePaymentController(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const result = await supplierPaymentsService.deleteSupplierPayment(req.params.id);
+    res.status(200).json(ok(result));
   } catch (err) { next(err); }
 }

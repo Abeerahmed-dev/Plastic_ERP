@@ -91,6 +91,7 @@ export interface InventoryValuationItem {
   product_name: string;
   code: string;
   size?: string;
+  base_unit?: 'KG' | 'PCS';
   category: string;
   current_stock_kg: number;
   stock_on_hand: number;

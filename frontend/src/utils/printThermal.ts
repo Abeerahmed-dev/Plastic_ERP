@@ -1,5 +1,6 @@
 import sabirLogoThermal from '../assets/sabirlogo_thermal.png';
 import { getUrduProductName, getUrduText } from './bilingual';
+import { computeUnitTotals, getLineItemUnitLabel } from './productUnit';
 
 export interface ThermalReceiptData {
   invoice: any;
@@ -62,19 +63,17 @@ export async function printThermalReceipt(data: ThermalReceiptData) {
   const slipCharges = Number(invoice.slip_charges ?? invoice.slipCharges ?? 0);
   const totalAmount = Number(invoice.total_amount || 0);
 
-  // Total weight calculation
-  const totalWeight = items.reduce((sum, item) => {
-    const isItemReturn = item.isReturn || item.quantity < 0;
-    const unitMultiplier = (item.selected_unit?.toLowerCase() === 'bag' || item.selected_unit?.toLowerCase() === 'bora')
-      ? Number(item.bag_weight_kg || 25.0)
-      : (Number(item.actual_weight_per_unit) > 0 ? Number(item.actual_weight_per_unit) : 1.0);
-    const rawQty = Math.abs(Number(item.quantity) || 0);
-    const qtyKg = Number(item.net_kg_processed) !== 0 && !isNaN(Number(item.net_kg_processed))
-      ? Math.abs(Number(item.net_kg_processed))
-      : rawQty * unitMultiplier;
-    return isItemReturn ? sum - qtyKg : sum + qtyKg;
-  }, 0);
-  const formattedTotalWeight = Number(totalWeight.toFixed(2)).toString();
+  // Separate Weight (KG) & Piece (PCS) totals calculation
+  const {
+    formattedTotalWeight,
+    formattedTotalPieces,
+    hasKgItems,
+    hasPcsItems,
+  } = computeUnitTotals(items, {
+    convertBagsToKg: true,
+    kgPrecision: 2,
+    preserveReturnSign: true,
+  });
 
   // Payment method & tender calculation
   const paymentMethod = String(invoice.payment_method || invoice.paymentMethod || 'CASH').toUpperCase();
@@ -83,7 +82,11 @@ export async function printThermalReceipt(data: ThermalReceiptData) {
   const isCheque = !isSplit && paymentMethod === 'CHEQUE';
   const isDirectToSupplier = !isSplit && paymentMethod === 'DIRECT_TO_SUPPLIER';
   const bankNameStr = '';
-  const supplierNameStr = invoice.supplier_name ? ` (${invoice.supplier_name})` : '';
+  const supplierNameRaw = (invoice.counterparty_name || invoice.supplier_name || '').trim();
+  const supplierCityRaw = (invoice.counterparty_city ?? invoice.supplier_city ?? '').trim();
+  const supplierCounterpartyLabel = supplierNameRaw
+    ? (supplierCityRaw ? `${supplierNameRaw} (${supplierCityRaw})` : supplierNameRaw)
+    : '';
 
   const splitCash = Number(invoice.split_cash_amount ?? invoice.cash_tendered ?? 0);
   const splitBank = Number(invoice.split_bank_amount ?? 0);
@@ -130,10 +133,11 @@ export async function printThermalReceipt(data: ThermalReceiptData) {
     }
 
     const urduBase = getUrduProductName(baseName, item.name_urdu || item.product_name_urdu, item.category);
+    const unitLabel = getLineItemUnitLabel(item);
 
     return `
       <tr style="vertical-align: top; border-bottom: 1px dotted #bbb;">
-        <td style="padding: 3px 1px; width: 50%; text-align: left; vertical-align: top;">
+        <td style="padding: 3px 1px; width: 48%; text-align: left; vertical-align: top;">
           <div style="font-family: Tahoma, Verdana, Arial, sans-serif; font-weight: 800; font-size: 12.5px; line-height: 1.25; letter-spacing: 0.2px; text-align: left; color: #000;">
             ${isItemReturn ? '[REFUND] ' : ''}${englishName}
           </div>
@@ -143,13 +147,13 @@ export async function printThermalReceipt(data: ThermalReceiptData) {
             </div>
           ` : ''}
         </td>
-        <td style="padding: 3px 1px; width: 14%; text-align: center; vertical-align: top; font-family: Tahoma, Arial, sans-serif; font-size: 11.5px; font-weight: 700;">
-          ${displayQty}
+        <td style="padding: 3px 1px; width: 18%; text-align: center; vertical-align: top; font-family: Tahoma, Arial, sans-serif; font-size: 11px; font-weight: 700; white-space: nowrap;">
+          ${displayQty} ${unitLabel}
         </td>
-        <td style="padding: 3px 1px; width: 18%; text-align: right; vertical-align: top; font-family: Tahoma, Arial, sans-serif; font-size: 11.5px; font-weight: 700;">
+        <td style="padding: 3px 1px; width: 17%; text-align: right; vertical-align: top; font-family: Tahoma, Arial, sans-serif; font-size: 11.5px; font-weight: 700;">
           ${Number(item.unit_price).toLocaleString()}
         </td>
-        <td style="padding: 3px 3px 3px 1px; width: 18%; text-align: right; vertical-align: top; font-family: Tahoma, Arial, sans-serif; font-weight: 800; font-size: 11.5px;">
+        <td style="padding: 3px 3px 3px 1px; width: 17%; text-align: right; vertical-align: top; font-family: Tahoma, Arial, sans-serif; font-weight: 800; font-size: 11.5px;">
           ${lineTotal.toLocaleString()}
         </td>
       </tr>
@@ -172,22 +176,31 @@ export async function printThermalReceipt(data: ThermalReceiptData) {
         </div>
 
         <!-- Sale Bill / Original or Duplicate Bar -->
-        <svg width="100%" height="22" viewBox="0 0 200 22" style="display: block; width: 100%; height: 22px; margin-bottom: 4px; overflow: hidden;">
-          <!-- Outer Border -->
-          <rect x="0.75" y="0.75" width="198.5" height="20.5" fill="#ffffff" stroke="#000000" stroke-width="1.5" />
-          <!-- Solid Black Left Half -->
-          <rect x="0" y="0" width="105" height="22" fill="#000000" />
-          <!-- White SALE BILL Text -->
-          <text x="52.5" y="15" fill="#ffffff" font-family="Arial, Helvetica, sans-serif" font-weight="900" font-size="11" text-anchor="middle" letter-spacing="0.5">
-            ${isRefund ? 'REFUND BILL' : 'SALE BILL'}
-          </text>
-          <!-- Center Divider -->
-          <line x1="105" y1="0" x2="105" y2="22" stroke="#000000" stroke-width="1.5" />
-          <!-- Black Original / Duplicate Text -->
-          <text x="152.5" y="15" fill="#000000" font-family="Arial, Helvetica, sans-serif" font-weight="900" font-size="${asDuplicate ? '9.5' : '10'}" text-anchor="middle">
-            ${asDuplicate ? 'Duplicate' : 'Original'}
-          </text>
-        </svg>
+        ${asDuplicate ? `
+          <svg width="100%" height="22" viewBox="0 0 200 22" style="display: block; width: 100%; height: 22px; margin-bottom: 4px; overflow: hidden;">
+            <rect x="0" y="0" width="200" height="22" fill="#000000" />
+            <text x="100" y="15" fill="#ffffff" font-family="Arial, Helvetica, sans-serif" font-weight="900" font-size="10.5" text-anchor="middle" letter-spacing="0.4">
+              [ ${isRefund ? 'REFUND BILL' : 'SALE BILL'} | DUPLICATE COPY ]
+            </text>
+          </svg>
+        ` : `
+          <svg width="100%" height="22" viewBox="0 0 200 22" style="display: block; width: 100%; height: 22px; margin-bottom: 4px; overflow: hidden;">
+            <!-- Outer Border -->
+            <rect x="0.75" y="0.75" width="198.5" height="20.5" fill="#ffffff" stroke="#000000" stroke-width="1.5" />
+            <!-- Solid Black Left Half -->
+            <rect x="0" y="0" width="105" height="22" fill="#000000" />
+            <!-- White SALE BILL Text -->
+            <text x="52.5" y="15" fill="#ffffff" font-family="Arial, Helvetica, sans-serif" font-weight="900" font-size="11" text-anchor="middle" letter-spacing="0.5">
+              ${isRefund ? 'REFUND BILL' : 'SALE BILL'}
+            </text>
+            <!-- Center Divider -->
+            <line x1="105" y1="0" x2="105" y2="22" stroke="#000000" stroke-width="1.5" />
+            <!-- Black Original Text -->
+            <text x="152.5" y="15" fill="#000000" font-family="Arial, Helvetica, sans-serif" font-weight="900" font-size="10" text-anchor="middle">
+              Original
+            </text>
+          </svg>
+        `}
       </div>
 
       <!-- Invoice Details -->
@@ -232,36 +245,56 @@ export async function printThermalReceipt(data: ThermalReceiptData) {
       <table style="width: 100%; table-layout: fixed; border-collapse: collapse; margin-bottom: 4px; font-size: 11px;">
         <thead>
           <tr style="border-bottom: 1.5px solid #000; font-weight: bold;">
-            <th style="padding: 2.5px 1px; width: 50%; text-align: left;">Item</th>
-            <th style="padding: 2.5px 1px; width: 14%; text-align: center;">KG</th>
-            <th style="padding: 2.5px 1px; width: 18%; text-align: right;">Rate</th>
-            <th style="padding: 2.5px 3px 2.5px 1px; width: 18%; text-align: right;">Total</th>
+            <th style="padding: 2.5px 1px; width: 48%; text-align: left;">Item</th>
+            <th style="padding: 2.5px 1px; width: 18%; text-align: center;">Qty</th>
+            <th style="padding: 2.5px 1px; width: 17%; text-align: right;">Rate</th>
+            <th style="padding: 2.5px 3px 2.5px 1px; width: 17%; text-align: right;">Total</th>
           </tr>
         </thead>
         <tbody>
           ${itemsHtml}
         </tbody>
         <tfoot>
-          <tr style="border-top: 1px dashed #000; font-weight: bold; font-size: 11.5px;">
-            <td style="padding: 3px 1px; width: 50%; text-align: left;">Total Weight:</td>
-            <td style="padding: 3px 1px; width: 14%; text-align: center; white-space: nowrap;">${formattedTotalWeight} KG</td>
-            <td style="padding: 3px 1px; width: 18%;"></td>
-            <td style="padding: 3px 3px 3px 1px; width: 18%;"></td>
-          </tr>
+          ${(hasKgItems || !hasPcsItems) ? `
+            <tr style="border-top: 1px dashed #000; font-weight: bold; font-size: 11.5px;">
+              <td style="padding: 3px 1px; width: 48%; text-align: left;">Total Weight:</td>
+              <td style="padding: 3px 1px; width: 18%; text-align: center; white-space: nowrap;">${formattedTotalWeight} KG</td>
+              <td style="padding: 3px 1px; width: 17%;"></td>
+              <td style="padding: 3px 3px 3px 1px; width: 17%;"></td>
+            </tr>
+          ` : ''}
+          ${hasPcsItems ? `
+            <tr style="${hasKgItems ? '' : 'border-top: 1px dashed #000; '}font-weight: bold; font-size: 11.5px;">
+              <td style="padding: 3px 1px; width: 48%; text-align: left;">Total Pieces:</td>
+              <td style="padding: 3px 1px; width: 18%; text-align: center; white-space: nowrap;">${formattedTotalPieces} PCS</td>
+              <td style="padding: 3px 1px; width: 17%;"></td>
+              <td style="padding: 3px 3px 3px 1px; width: 17%;"></td>
+            </tr>
+          ` : ''}
         </tfoot>
       </table>
 
       <!-- Financial Summary -->
       <div style="padding-top: 2px; margin-bottom: 4px; font-size: 11.5px; font-family: Tahoma, Arial, sans-serif;">
         ${asDuplicate ? `
-          ${slipCharges > 0 ? `
+          <div class="flex" style="margin-bottom: 2px; padding-right: 2px;">
+            <span>Gross Subtotal:</span>
+            <span style="font-weight: 700;">Rs. ${subtotal.toLocaleString()}</span>
+          </div>
+          ${discount > 0 ? `
             <div class="flex" style="margin-bottom: 2px; padding-right: 2px;">
-              <span>Slip Charges:</span>
-              <span>+ Rs. ${slipCharges.toLocaleString()}</span>
+              <span>Discount:</span>
+              <span>- Rs. ${discount.toLocaleString()}</span>
             </div>
           ` : ''}
-          <div class="flex" style="font-weight: 900; font-size: 13px; border-top: 1.5px solid #000; border-bottom: 1.5px solid #000; padding: 3px 0; margin: 2px 0; padding-right: 2px;">
-            <span>TOTAL:</span>
+          ${deliveryCharge > 0 ? `
+            <div class="flex" style="margin-bottom: 2px; padding-right: 2px;">
+              <span>Delivery:</span>
+              <span>+ Rs. ${deliveryCharge.toLocaleString()}</span>
+            </div>
+          ` : ''}
+          <div class="flex" style="font-weight: 900; font-size: 13px; border-top: 1.5px solid #000; border-bottom: 1.5px solid #000; padding: 3px 0; margin: 2.5px 0; padding-right: 2px;">
+            <span>${isRefund ? 'REFUND DUE:' : 'NET PAYABLE:'}</span>
             <span>Rs. ${Math.abs(totalAmount).toLocaleString()}</span>
           </div>
         ` : `
@@ -279,12 +312,6 @@ export async function printThermalReceipt(data: ThermalReceiptData) {
             <div class="flex" style="margin-bottom: 2px; padding-right: 2px;">
               <span>Delivery:</span>
               <span>+ Rs. ${deliveryCharge.toLocaleString()}</span>
-            </div>
-          ` : ''}
-          ${slipCharges > 0 ? `
-            <div class="flex" style="margin-bottom: 2px; padding-right: 2px;">
-              <span>Slip Charges:</span>
-              <span>+ Rs. ${slipCharges.toLocaleString()}</span>
             </div>
           ` : ''}
           <div class="flex" style="font-weight: 900; font-size: 13px; border-top: 1.5px solid #000; border-bottom: 1.5px solid #000; padding: 3px 0; margin: 2.5px 0; padding-right: 2px;">
@@ -316,10 +343,15 @@ export async function printThermalReceipt(data: ThermalReceiptData) {
                 <span>Rs. ${paidAmount.toLocaleString()}</span>
               </div>
             ` : isDirectToSupplier ? `
-              <div class="flex" style="font-weight: 700; margin-bottom: 2px; padding-right: 2px;">
-                <span>Direct to Supplier${supplierNameStr}:</span>
+              <div class="flex" style="font-weight: 700; margin-bottom: 1px; padding-right: 2px;">
+                <span>DIRECT TO SUPPLIER:</span>
                 <span>Rs. ${paidAmount.toLocaleString()}</span>
               </div>
+              ${supplierCounterpartyLabel ? `
+              <div style="font-size: 11px; font-weight: 700; margin-bottom: 2px; padding-right: 2px;">
+                ${supplierCounterpartyLabel}
+              </div>
+              ` : ''}
             ` : `
               <div class="flex" style="font-weight: 700; margin-bottom: 2px; padding-right: 2px;">
                 <span>Cash Tendered:</span>
@@ -343,13 +375,15 @@ export async function printThermalReceipt(data: ThermalReceiptData) {
       </div>
 
       <!-- Footer Notes -->
-      <div style="text-align: center; font-size: 10px; margin-top: 2px; padding-top: 2.5px; border-top: 1px dashed #000; line-height: 1.25;">
-        <p style="font-weight: bold;">Thank You For Your Business!</p>
-        <div style="border: 1.5px solid #000; border-radius: 4px; padding: 3px 4px; margin: 3px auto 2px auto; text-align: center; box-sizing: border-box;">
-          <p style="font-size: 11px; font-weight: bold; color: #000; font-family: 'Segoe UI', Tahoma, Arial, sans-serif; text-align: center; line-height: 1.35; margin: 0;" dir="rtl">
-            نوٹ: مال نہ ملنے کی صورت میں 15 دن میں رابطہ کریں اس کے بعد کمپنی ذمہ دار نہیں ہوگی۔ شکریہ
-          </p>
-        </div>
+      <div style="text-align: center; font-size: 10px; margin-top: 2px; padding-top: 2.5px; ${asDuplicate ? '' : 'border-top: 1px dashed #000; '}line-height: 1.25;">
+        ${asDuplicate ? '' : `
+          <p style="font-weight: bold;">Thank You For Your Business!</p>
+          <div style="border: 1.5px solid #000; border-radius: 4px; padding: 3px 4px; margin: 3px auto 2px auto; text-align: center; box-sizing: border-box;">
+            <p style="font-size: 11px; font-weight: bold; color: #000; font-family: 'Segoe UI', Tahoma, Arial, sans-serif; text-align: center; line-height: 1.35; margin: 0;" dir="rtl">
+              نوٹ: مال نہ ملنے کی صورت میں 15 دن میں رابطہ کریں اس کے بعد کمپنی ذمہ دار نہیں ہوگی۔ شکریہ
+            </p>
+          </div>
+        `}
         <p style="font-size: 10px; color: #111; margin-top: 4px;">*software manufactured by PENTACORE SOLUTION </br> ph no 0335-3392443 / 0333-8200344*</p>
       </div>
     </div>

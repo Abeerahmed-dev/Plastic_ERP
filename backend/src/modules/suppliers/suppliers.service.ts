@@ -5,6 +5,7 @@ import {
   findSupplierById,
   createSupplier,
   updateSupplier,
+  updateSupplierLedgerNote,
   softDeleteSupplier,
   getSupplierStatement as repoGetSupplierStatement,
   getSupplierRefundableCredits as repoGetSupplierRefundableCredits,
@@ -68,5 +69,15 @@ export async function getSupplierLedger(id: string) {
 export async function getSupplierRefundableCredits(id: string) {
   await getSupplier(id);
   return repoGetSupplierRefundableCredits(id);
+}
+
+export async function saveSupplierLedgerNote(
+  id: string,
+  ledgerNote: string | null | undefined,
+): Promise<SupplierWithBalance> {
+  await getSupplier(id);
+  const updated = await updateSupplierLedgerNote(id, ledgerNote);
+  if (!updated) throw new NotFoundError('Supplier');
+  return updated;
 }
 

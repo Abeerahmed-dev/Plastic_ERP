@@ -5,6 +5,7 @@ import {
   findCustomerById,
   createCustomer,
   updateCustomer,
+  updateCustomerLedgerNote,
   softDeleteCustomer,
   CustomerWithBalance,
 } from './customers.repository';
@@ -88,5 +89,15 @@ export async function getCustomerRefundableCredits(id: string) {
   await getCustomer(id);
   const { getCustomerRefundableCredits: repoGetCustomerRefundableCredits } = await import('./customers.repository');
   return await repoGetCustomerRefundableCredits(id);
+}
+
+export async function saveCustomerLedgerNote(
+  id: string,
+  ledgerNote: string | null | undefined,
+): Promise<CustomerWithBalance> {
+  await getCustomer(id);
+  const updated = await updateCustomerLedgerNote(id, ledgerNote);
+  if (!updated) throw new NotFoundError('Customer');
+  return updated;
 }
 

@@ -10,6 +10,7 @@ import * as productsService from './products.service';
 import { ValidationError } from '../../shared/errors';
 
 function sanitizeForCashier(item: any) {
+  const unit = item.base_unit || item.uom_abbreviation || 'KG';
   return {
     id: item.id,
     name: item.name,
@@ -20,6 +21,8 @@ function sanitizeForCashier(item: any) {
     category: item.category || item.category_name,
     category_name: item.category_name || item.category,
     size: item.size || null,
+    base_unit: unit,
+    uom_abbreviation: unit,
     total_stock_kg: Number(item.total_stock_kg || item.current_stock || 0),
     current_stock: Number(item.total_stock_kg || item.current_stock || 0),
     fixed_retail_price_per_kg: Number(item.fixed_retail_price_per_kg || item.sale_price || 0),

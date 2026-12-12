@@ -88,8 +88,8 @@ function App() {
               path="/suppliers/:id"
               element={isCashier && !canCashierAccessParty ? <Navigate to="/pos" replace /> : <SupplierDetailPage />}
             />
-            <Route path="/invoices" element={isAccountant ? <Navigate to="/customers" replace /> : <InvoicesListPage />} />
-            <Route path="/sales" element={isAccountant ? <Navigate to="/customers" replace /> : <InvoicesListPage />} />
+            <Route path="/invoices" element={<InvoicesListPage />} />
+            <Route path="/sales" element={<InvoicesListPage />} />
             <Route path="/pos/invoices" element={isAccountant ? <Navigate to="/customers" replace /> : <InvoicesListPage defaultType="pos" />} />
             <Route path="/pos-invoices" element={isAccountant ? <Navigate to="/customers" replace /> : <InvoicesListPage defaultType="pos" />} />
             <Route path="/purchases" element={isCashier ? <Navigate to="/pos" replace /> : <PurchasesListPage />} />

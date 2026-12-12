@@ -90,13 +90,14 @@ export const LowStockWidget: React.FC = () => {
         ) : (
           <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
             {lowStockItems.map((item) => {
+              const unitLabel = (item.base_unit || 'KG').toUpperCase() === 'PCS' ? 'PCS' : 'KG';
               const currentKg = Number(item.total_stock_kg || 0).toLocaleString('en-PK', {
-                minimumFractionDigits: 1,
-                maximumFractionDigits: 2,
+                minimumFractionDigits: unitLabel === 'PCS' ? 0 : 1,
+                maximumFractionDigits: unitLabel === 'PCS' ? 0 : 2,
               });
               const minKg = Number(item.low_stock_threshold || 0).toLocaleString('en-PK', {
-                minimumFractionDigits: 1,
-                maximumFractionDigits: 2,
+                minimumFractionDigits: unitLabel === 'PCS' ? 0 : 1,
+                maximumFractionDigits: unitLabel === 'PCS' ? 0 : 2,
               });
               const isDepleted = Number(item.total_stock_kg || 0) <= 0;
 
@@ -133,17 +134,17 @@ export const LowStockWidget: React.FC = () => {
 
                       <div className="text-xs text-slate-600 mt-1 flex items-center gap-2 font-medium">
                         <span className={isDepleted ? 'text-red-700 font-bold' : 'text-slate-700'}>
-                          Current: <strong className="font-mono text-red-600">{currentKg} KG</strong>
+                          Current: <strong className="font-mono text-red-600">{currentKg} {unitLabel}</strong>
                         </span>
                         <span className="text-slate-300">|</span>
                         <span>
-                          Minimum: <strong className="font-mono text-slate-800">{minKg} KG</strong>
+                          Minimum: <strong className="font-mono text-slate-800">{minKg} {unitLabel}</strong>
                         </span>
                         {item.deficit_kg > 0 && (
                           <>
                             <span className="text-slate-300">|</span>
                             <span className="text-red-700 font-semibold text-[11px]">
-                              Deficit: {Number(item.deficit_kg).toFixed(1)} KG
+                              Deficit: {Number(item.deficit_kg).toFixed(unitLabel === 'PCS' ? 0 : 1)} {unitLabel}
                             </span>
                           </>
                         )}

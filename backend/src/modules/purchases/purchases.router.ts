@@ -19,6 +19,7 @@ router.post('/:id/void', verifyRole(['OWNER', 'ADMIN']), purchasesController.voi
 router.get('/:id', purchasesController.getPurchaseInvoiceById);
 router.post('/', purchasesController.createPurchaseInvoice);
 router.put('/:id', purchasesController.updatePurchaseInvoice);
+router.delete('/:id', verifyRole(['OWNER', 'ADMIN']), purchasesController.voidPurchaseInvoice);
 router.patch('/:id/status', verifyRole(['OWNER', 'ADMIN']), purchasesController.updatePurchaseInvoiceStatus);
 
 export { router as purchasesRouter };

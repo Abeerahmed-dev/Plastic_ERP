@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { settingsService } from '../../services/settings.service';
 import {
   AlertCircle,
   Banknote,
@@ -38,6 +39,7 @@ import { ProductSizeFilter } from '../../components/Common/ProductSizeFilter';
 import { DateInput } from '../../components/DateInput';
 import { HeldInvoicesModal } from './HeldInvoicesModal';
 import { SupplierPickerModal } from '../../components/Modals/SupplierPickerModal';
+import { MultipleSizeModal, MultipleSizeSelectedItem } from '../../components/Modals/MultipleSizeModal';
 import { toast, handleApiError } from '../../utils/toast';
 import {
   compareProducts,
@@ -50,6 +52,7 @@ import {
   invalidateSupplierPaymentQueries,
 } from '../../utils/querySync';
 import { erpSyncBus } from '../../utils/erpSyncBus';
+import { computeUnitTotals, getProductUnit, isWholeNumberQty } from '../../utils/productUnit';
 
 interface SplitPaymentRow {
   payment_account_id: string;
@@ -60,6 +63,7 @@ interface WholesaleCartItem {
   product_id: string;
   name: string;
   size: string;
+  unit: 'KG' | 'PCS';
   name_urdu?: string | null;
   category?: string;
   stock_kg: number;
@@ -120,6 +124,7 @@ export const InvoicePOSModal = ({
   const [printCopyMode, setPrintCopyMode] = useState<'ORIGINAL' | 'DUPLICATE' | 'BOTH'>('ORIGINAL');
   const [isHolding, setIsHolding] = useState(false);
   const [isHeldModalOpen, setIsHeldModalOpen] = useState(false);
+  const [isMultipleSizeOpen, setIsMultipleSizeOpen] = useState(false);
 
   const { data: customersResponse } = useQuery({
     queryKey: ['customers', 'all-for-invoice-form'],
@@ -232,12 +237,28 @@ export const InvoicePOSModal = ({
 
   const discountNum = round2(Math.max(0, Number(discount) || 0));
   const deliveryChargeNum = round2(Math.max(0, Number(deliveryCharge) || 0));
-  const slipChargesNum = round2(Math.max(0, Number(slipCharges) || 0));
+  const { data: additionalCharges } = useQuery({
+    queryKey: ['additional-charges'],
+    queryFn: () => settingsService.getAdditionalCharges(),
+  });
+  const slipChargesNum = round2(Math.max(0, Number(additionalCharges?.slip_charges ?? 2)));
   const total = Math.max(0, round2(subtotal - discountNum)) + deliveryChargeNum + slipChargesNum;
 
-  const totalKg = useMemo(() => {
-    return round2(cart.reduce((sum, item) => sum + (Number(item.quantity) || 0), 0));
-  }, [cart]);
+  const cartUnitTotals = useMemo(
+    () =>
+      computeUnitTotals(
+        cart.map((item) => ({ quantity: item.quantity, selected_unit: item.unit, base_unit: item.unit })),
+        { convertBagsToKg: false, kgPrecision: 2 }
+      ),
+    [cart]
+  );
+
+  const cartQtySummary = [
+    cartUnitTotals.hasKgItems ? `${cartUnitTotals.formattedTotalWeight} KG` : null,
+    cartUnitTotals.hasPcsItems ? `${cartUnitTotals.formattedTotalPieces} PCS` : null,
+  ]
+    .filter(Boolean)
+    .join(' + ') || '0 KG';
 
   const splitTotalAllocated = round2(
     splitRows.reduce((sum, r) => sum + (Number(r.amount) || 0), 0)
@@ -267,6 +288,7 @@ export const InvoicePOSModal = ({
   const addProductToCart = (prod: any, focusCartInput = true) => {
     const unitPrice = Number(prod.sale_price || 0);
     const liveStock = Number(prod.total_stock_kg ?? prod.current_stock ?? 0);
+    const prodUnit = getProductUnit(prod);
 
     setCart((prev) => {
       const existingIdx = prev.findIndex((it) => it.product_id === prod.id);
@@ -289,6 +311,7 @@ export const InvoicePOSModal = ({
           product_id: prod.id,
           name: prod.name,
           size: prod.size || 'Standard',
+          unit: prodUnit,
           name_urdu: prod.name_urdu || null,
           category: prod.category_name || prod.category || '',
           stock_kg: liveStock,
@@ -304,6 +327,45 @@ export const InvoicePOSModal = ({
     }
   };
 
+  const handleMultipleSizeConfirm = (selectedItems: MultipleSizeSelectedItem[]) => {
+    setCart((prev) => {
+      const next = [...prev];
+      for (const entry of selectedItems) {
+        const prod = entry.product;
+        const qty = round2(Math.max(0, Number(entry.quantity) || 0));
+        if (qty <= 0) continue;
+        const rate = round2(Math.max(0, Number(entry.unit_price) || 0));
+        const prodUnit = getProductUnit(prod);
+        const liveStock = Number(prod.total_stock_kg ?? prod.current_stock ?? 0);
+        const existingIdx = next.findIndex((it) => it.product_id === prod.id);
+        if (existingIdx >= 0) {
+          const mergedQty = round2((Number(next[existingIdx].quantity) || 0) + qty);
+          next[existingIdx] = {
+            ...next[existingIdx],
+            quantity: mergedQty,
+            unit_price: rate,
+            total: round2(mergedQty * rate),
+          };
+        } else {
+          next.push({
+            product_id: prod.id,
+            name: prod.name,
+            size: prod.size || 'Standard',
+            unit: prodUnit,
+            name_urdu: prod.name_urdu || null,
+            category: prod.category_name || prod.category || '',
+            stock_kg: liveStock,
+            quantity: qty,
+            unit_price: rate,
+            total: round2(qty * rate),
+          });
+        }
+      }
+      return next;
+    });
+    focusField('pos-invoice-product-search', true);
+  };
+
   const switchCartItemVariant = (oldProductId: string, newProductId: string) => {
     if (oldProductId === newProductId) return;
     const newProd = products.find((p) => p.id === newProductId);
@@ -311,6 +373,7 @@ export const InvoicePOSModal = ({
 
     const newRate = Number(newProd.sale_price || 0);
     const newStock = Number(newProd.total_stock_kg ?? newProd.current_stock ?? 0);
+    const newUnit = getProductUnit(newProd);
 
     setCart((prev) => {
       const sourceItem = prev.find((it) => it.product_id === oldProductId);
@@ -340,6 +403,7 @@ export const InvoicePOSModal = ({
               product_id: newProd.id,
               name: newProd.name,
               size: newProd.size || 'Standard',
+              unit: newUnit,
               name_urdu: newProd.name_urdu || null,
               category: newProd.category_name || newProd.category || '',
               stock_kg: newStock,
@@ -569,6 +633,7 @@ export const InvoicePOSModal = ({
           product_id: it.product_id,
           name,
           size,
+          unit: matchedProd ? getProductUnit(matchedProd) : (it.selected_unit === 'PCS' ? 'PCS' : 'KG'),
           name_urdu: matchedProd?.name_urdu || null,
           category: matchedProd?.category_name || matchedProd?.category || '',
           stock_kg: Number(matchedProd?.total_stock_kg ?? matchedProd?.current_stock ?? 0),
@@ -696,6 +761,15 @@ export const InvoicePOSModal = ({
       supplier_name: cleanData.supplier_id
         ? suppliers.find((s: any) => s.id === cleanData.supplier_id)?.name || undefined
         : undefined,
+      supplier_city: cleanData.supplier_id
+        ? suppliers.find((s: any) => s.id === cleanData.supplier_id)?.city || null
+        : null,
+      counterparty_name: cleanData.supplier_id
+        ? suppliers.find((s: any) => s.id === cleanData.supplier_id)?.name || undefined
+        : undefined,
+      counterparty_city: cleanData.supplier_id
+        ? suppliers.find((s: any) => s.id === cleanData.supplier_id)?.city || null
+        : null,
       notes: cleanData.notes || null,
       created_by_name: user?.name || 'Staff',
       created_by_role: user?.roleName || user?.role || 'ADMIN',
@@ -757,6 +831,11 @@ export const InvoicePOSModal = ({
           (resolvedWalkIn ? 'WALK-IN' : undefined),
         customer_phone: createdInvoice.customer_phone || selectedCustomer?.phone,
         customer_city: createdInvoice.customer_city || selectedCustomer?.city,
+        supplier_id: createdInvoice.supplier_id ?? (paymentAccountId === 'DIRECT_TO_SUPPLIER' ? selectedSupplierId : null),
+        supplier_name: createdInvoice.supplier_name || (paymentAccountId === 'DIRECT_TO_SUPPLIER' ? suppliers.find((s: any) => s.id === selectedSupplierId)?.name : undefined),
+        supplier_city: createdInvoice.supplier_city ?? (paymentAccountId === 'DIRECT_TO_SUPPLIER' ? (suppliers.find((s: any) => s.id === selectedSupplierId)?.city || null) : null),
+        counterparty_name: createdInvoice.counterparty_name || createdInvoice.supplier_name || (paymentAccountId === 'DIRECT_TO_SUPPLIER' ? suppliers.find((s: any) => s.id === selectedSupplierId)?.name : undefined),
+        counterparty_city: createdInvoice.counterparty_city ?? createdInvoice.supplier_city ?? (paymentAccountId === 'DIRECT_TO_SUPPLIER' ? (suppliers.find((s: any) => s.id === selectedSupplierId)?.city || null) : null),
         transport: createdInvoice.transport ?? (transport.trim() || null),
         type: 'sales',
       };
@@ -823,6 +902,7 @@ export const InvoicePOSModal = ({
         product_id: i.product_id,
         selected_family_name: i.name,
         selected_variant_id: i.product_id,
+        selected_unit: i.unit,
         quantity: Number(i.quantity) || 0,
         unit_price: Number(i.unit_price) || 0,
         total: Number(i.total) || round2(Number(i.quantity || 0) * Number(i.unit_price || 0)),
@@ -896,6 +976,12 @@ export const InvoicePOSModal = ({
     try {
       if (!isCartValid) {
         toast.error('Please add at least one product with valid quantity and price.');
+        return;
+      }
+
+      const invalidPcsItem = cart.find((it) => it.unit === 'PCS' && !isWholeNumberQty(Number(it.quantity)));
+      if (invalidPcsItem) {
+        toast.error(`"${invalidPcsItem.name}" is sold in Pieces (PCS), so quantity must be a whole number.`);
         return;
       }
 
@@ -996,7 +1082,7 @@ export const InvoicePOSModal = ({
             product_id: i.product_id,
             size: resolvedSize,
             quantity: qty,
-            selected_unit: 'KG',
+            selected_unit: prod ? getProductUnit(prod) : i.unit || 'KG',
             unit_price: rate,
             total: lineTotal,
             total_price: lineTotal,
@@ -1262,9 +1348,40 @@ export const InvoicePOSModal = ({
         <div className="flex-1 flex min-h-0 overflow-hidden">
           {/* LEFT: Customer, Date, Transport + Product Search & Cards Grid */}
           <div className="flex-1 flex flex-col p-3 sm:p-4 border-r border-slate-200 overflow-hidden dark:border-[#1e2235]">
-            {/* Customer + Invoice Date + Transport Row */}
-            <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 mb-2.5 shrink-0">
-              <div className="md:col-span-5">
+            {/* Top Row: Invoice Date -> Multiple Size -> Customer / Party Name -> Transport */}
+            <div className="flex flex-wrap md:flex-nowrap items-end gap-2.5 mb-2.5 shrink-0">
+              <div className="w-full md:w-[138px] shrink-0">
+                <label className="text-[11px] font-bold text-slate-700 block mb-0.5 dark:text-slate-300">
+                  Invoice Date *
+                </label>
+                <DateInput
+                  id="pos-invoice-date"
+                  value={invoiceDate}
+                  onChange={setInvoiceDate}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      focusField('pos-invoice-transport', true);
+                    }
+                  }}
+                  className="block w-full rounded-xl border border-slate-300 px-3 py-1.5 text-xs font-semibold bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 dark:bg-[#161925] dark:border-[#2D3349] dark:text-white"
+                />
+              </div>
+
+              <div className="shrink-0">
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  data-testid="sales-multiple-size-btn"
+                  onClick={() => setIsMultipleSizeOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs font-bold shadow-xs transition cursor-pointer whitespace-nowrap"
+                >
+                  <Layers className="w-3.5 h-3.5" />
+                  <span>Multiple Size</span>
+                </button>
+              </div>
+
+              <div className="w-full md:flex-[2] min-w-[220px]">
                 <label className="text-[11px] font-bold text-slate-700 block mb-0.5 dark:text-slate-300">
                   {invoiceMode === 'CREDIT' ? 'Credit Customer *' : 'Cash Customer / Walk-In'}
                 </label>
@@ -1280,7 +1397,8 @@ export const InvoicePOSModal = ({
                       setApplyAdvance(false);
                       setAdvanceAppliedAmount('0');
                     }}
-                    onSelectNext={() => focusField('pos-invoice-date', true)}
+                    onSelectNext={() => focusField('pos-invoice-transport', true)}
+                    onTabNext={() => focusField('pos-invoice-transport', true)}
                     placeholder="Type to search credit customer..."
                     className="w-full text-xs font-semibold"
                   />
@@ -1315,32 +1433,15 @@ export const InvoicePOSModal = ({
                       }
                       setWalkInName(trimmed);
                     }}
-                    onSelectNext={() => focusField('pos-invoice-date', true)}
+                    onSelectNext={() => focusField('pos-invoice-transport', true)}
+                    onTabNext={() => focusField('pos-invoice-transport', true)}
                     placeholder="Search cash customer or type walk-in name..."
                     className="w-full text-xs font-semibold"
                   />
                 )}
               </div>
 
-              <div className="md:col-span-3">
-                <label className="text-[11px] font-bold text-slate-700 block mb-0.5 dark:text-slate-300">
-                  Invoice Date *
-                </label>
-                <DateInput
-                  id="pos-invoice-date"
-                  value={invoiceDate}
-                  onChange={setInvoiceDate}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      focusField('pos-invoice-transport', true);
-                    }
-                  }}
-                  className="block w-full rounded-xl border border-slate-300 px-3 py-1.5 text-xs font-semibold bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 dark:bg-[#161925] dark:border-[#2D3349] dark:text-white"
-                />
-              </div>
-
-              <div className="md:col-span-4">
+              <div className="w-full md:flex-1 min-w-[160px]">
                 <label className="text-[11px] font-bold text-slate-700 block mb-0.5 dark:text-slate-300">
                   Transport (optional)
                 </label>
@@ -1440,6 +1541,7 @@ export const InvoicePOSModal = ({
                 {filteredProducts.map((p, idx) => {
                   const displayPrice = Number(p.sale_price || 0);
                   const stockKg = Number(p.total_stock_kg ?? p.current_stock ?? 0);
+                  const cardUnit = getProductUnit(p);
                   const isOutOfStock = stockKg <= 0;
                   const isHighlighted = idx === highlightedProductIndex;
 
@@ -1480,7 +1582,7 @@ export const InvoicePOSModal = ({
                                 : 'text-amber-700 bg-amber-50 dark:bg-amber-950/40 dark:text-amber-400'
                           }`}
                         >
-                          {stockKg} KG
+                          {stockKg} {cardUnit}
                         </span>
                       </div>
 
@@ -1502,7 +1604,7 @@ export const InvoicePOSModal = ({
                           </span>
                           <span className="font-black text-xs leading-tight text-blue-600 dark:text-blue-400">
                             Rs. {displayPrice}
-                            <span className="text-[9px] font-medium ml-0.5 text-slate-500">/KG</span>
+                            <span className="text-[9px] font-medium ml-0.5 text-slate-500">/{cardUnit}</span>
                           </span>
                         </div>
                         <div className="w-5 h-5 rounded-md bg-blue-50 text-blue-600 group-hover:bg-blue-600 group-hover:text-white flex items-center justify-center text-[11px] font-black transition-colors">
@@ -1536,7 +1638,7 @@ export const InvoicePOSModal = ({
                 <span>Items ({cart.length})</span>
               </span>
               <span className="text-[11px] font-bold font-mono text-slate-600 dark:text-slate-400">
-                {totalKg} KG • Sub: Rs. {subtotal.toLocaleString()}
+                {cartQtySummary} • Sub: Rs. {subtotal.toLocaleString()}
               </span>
             </div>
 
@@ -1587,9 +1689,9 @@ export const InvoicePOSModal = ({
                           {shortfall > 0 && (
                             <span
                               className="text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-amber-100 border border-amber-300 text-amber-800 shrink-0"
-                              title={`Shortfall: ${shortfall} KG backordered`}
+                              title={`Shortfall: ${shortfall} ${item.unit} backordered`}
                             >
-                              Backorder {shortfall}KG
+                              Backorder {shortfall}{item.unit}
                             </span>
                           )}
                         </div>
@@ -1603,17 +1705,17 @@ export const InvoicePOSModal = ({
                         </button>
                       </div>
 
-                      {/* 3-column strict-KG row: Qty (KG) | Rate/KG | Total (PKR) */}
+                      {/* 3-column unit-aware row: Qty (KG/PCS) | Rate/Unit | Total (PKR) */}
                       <div className="grid grid-cols-12 gap-1.5 items-end">
                         <div className="col-span-4">
                           <label className="text-[9px] font-semibold text-slate-500 block leading-none mb-0.5">
-                            Qty (KG)
+                            Qty ({item.unit})
                           </label>
                           <input
                             id={`inv-cart-qty-${item.product_id}`}
                             type="number"
-                            step="any"
-                            min={0.01}
+                            step={item.unit === 'PCS' ? 1 : 'any'}
+                            min={item.unit === 'PCS' ? 1 : 0.01}
                             value={item.quantity}
                             onFocus={(e) => e.target.select()}
                             onChange={(e) => updateCartQty(item.product_id, e.target.value)}
@@ -1623,7 +1725,7 @@ export const InvoicePOSModal = ({
                         </div>
                         <div className="col-span-4">
                           <label className="text-[9px] font-semibold text-slate-500 block leading-none mb-0.5">
-                            Rate/KG
+                            Rate/{item.unit}
                           </label>
                           <input
                             id={`inv-cart-rate-${item.product_id}`}
@@ -1718,39 +1820,6 @@ export const InvoicePOSModal = ({
                       }}
                       onBlur={() => {
                         if (deliveryCharge === '') setDeliveryCharge(0);
-                      }}
-                      className="w-full text-right text-xs font-bold rounded-md py-1 px-1.5 bg-white border border-slate-300 dark:bg-[#161925] dark:border-[#2D3349] dark:text-white"
-                      placeholder="0"
-                    />
-                  </div>
-                  <div className="col-span-3">
-                    <label className="text-[10px] font-semibold text-slate-500 block mb-0.5 truncate">
-                      Slip (Rs)
-                    </label>
-                    <input
-                      id="invoice-slip"
-                      type="number"
-                      min={0}
-                      step="0.01"
-                      value={slipCharges === '' ? '' : slipCharges}
-                      onFocus={(e) => e.target.select()}
-                      onChange={(e) =>
-                        setSlipCharges(
-                          e.target.value === '' ? '' : Math.max(0, parseFloat(e.target.value) || 0)
-                        )
-                      }
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          if (isCashCustomer && !isSplitPayment) {
-                            focusField('invoice-payment-account', false);
-                          } else {
-                            focusField('invoice-notes', true);
-                          }
-                        }
-                      }}
-                      onBlur={() => {
-                        if (slipCharges === '') setSlipCharges(0);
                       }}
                       className="w-full text-right text-xs font-bold rounded-md py-1 px-1.5 bg-white border border-slate-300 dark:bg-[#161925] dark:border-[#2D3349] dark:text-white"
                       placeholder="0"
@@ -2077,6 +2146,15 @@ export const InvoicePOSModal = ({
         suppliers={suppliers}
         selectedSupplierId={selectedSupplierId}
         onSelect={(supplier) => setSelectedSupplierId(supplier.id)}
+      />
+
+      {/* Multiple Size Selection Modal */}
+      <MultipleSizeModal
+        isOpen={isMultipleSizeOpen}
+        onClose={() => setIsMultipleSizeOpen(false)}
+        products={products}
+        mode="SALE"
+        onConfirm={handleMultipleSizeConfirm}
       />
     </div>
   );

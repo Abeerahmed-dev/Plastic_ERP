@@ -31,6 +31,7 @@ export default function InvoicesListPage({ defaultType }: InvoicesListPageProps 
   const userRole = (user?.roleName || user?.role || '').toUpperCase();
   const isCashier = userRole === 'CASHIER';
   const isOwner = userRole === 'OWNER' || userRole === 'ADMIN';
+  const isOwnerOrAccountant = isOwner || userRole === 'ACCOUNTANT';
 
   const [searchParams, setSearchParams] = useSearchParams();
   const typeParam = searchParams.get('type');
@@ -121,6 +122,12 @@ export default function InvoicesListPage({ defaultType }: InvoicesListPageProps 
           slip_charges: preview.slip_charges ?? rec.slip_charges ?? 0,
           total_amount: preview.total_amount ?? rec.total_amount ?? 0,
           paid_amount: preview.paid_amount ?? rec.amount_paid ?? 0,
+          payment_method: preview.payment_method ?? rec.payment_method,
+          supplier_id: preview.supplier_id ?? rec.supplier_id ?? null,
+          supplier_name: preview.supplier_name ?? rec.supplier_name ?? null,
+          supplier_city: preview.supplier_city ?? rec.supplier_city ?? null,
+          counterparty_name: preview.counterparty_name ?? rec.counterparty_name ?? preview.supplier_name ?? rec.supplier_name ?? null,
+          counterparty_city: preview.counterparty_city ?? rec.counterparty_city ?? preview.supplier_city ?? rec.supplier_city ?? null,
           date: preview.date || rec.payload?.date || new Date(rec.timestamp).toISOString().split('T')[0],
           created_at: preview.created_at || new Date(rec.timestamp).toISOString(),
           notes: rec.record_type === 'POS' ? 'POS Offline Sale' : (preview.notes || rec.payload?.notes || null),
@@ -434,7 +441,7 @@ export default function InvoicesListPage({ defaultType }: InvoicesListPageProps 
               Record Payment
             </button>
 
-            {canWrite && erpHeldOrders.length > 0 && (
+            {canWrite && userRole !== 'ACCOUNTANT' && erpHeldOrders.length > 0 && (
               <button
                 type="button"
                 onClick={() => setIsHeldModalOpen(true)}
@@ -446,7 +453,7 @@ export default function InvoicesListPage({ defaultType }: InvoicesListPageProps 
               </button>
             )}
 
-            {canWrite && (
+            {canWrite && userRole !== 'ACCOUNTANT' && (
               <button
                 type="button"
                 onClick={() => {
@@ -682,7 +689,7 @@ export default function InvoicesListPage({ defaultType }: InvoicesListPageProps 
                               </div>
                             </div>
                           </button>
-                          {isOwner && renderCreatorBadge(invoice)}
+                          {isOwnerOrAccountant && renderCreatorBadge(invoice)}
                         </div>
                       </td>
                       <td className="px-6 py-4 whitespace-nowrap">

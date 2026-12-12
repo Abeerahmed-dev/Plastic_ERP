@@ -11,6 +11,25 @@ export async function getFeatureAccessHandler(_req: Request, res: Response, next
   }
 }
 
+export async function getAdditionalChargesHandler(_req: Request, res: Response, next: NextFunction) {
+  try {
+    const charges = await settingsService.getAdditionalCharges();
+    res.json(ok(charges));
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function updateAdditionalChargesHandler(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { slip_charges } = req.body ?? {};
+    const charges = await settingsService.updateAdditionalCharges({ slip_charges });
+    res.json(ok(charges));
+  } catch (err) {
+    next(err);
+  }
+}
+
 export async function updateFeatureAccessHandler(req: Request, res: Response, next: NextFunction) {
   try {
     const { customer_access, party_access } = req.body;

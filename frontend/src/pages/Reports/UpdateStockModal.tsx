@@ -25,6 +25,7 @@ interface ItemRowState {
   product_name: string;
   product_code: string;
   size: string;
+  base_unit: string;
   quantity_kg: number;
   base_unit_price: number;
   current_sale_price: number;
@@ -77,6 +78,7 @@ export const UpdateStockModal = ({ isOpen, onClose }: UpdateStockModalProps) => 
           product_name: item.product_name,
           product_code: item.product_code,
           size: item.size || 'Standard',
+          base_unit: ((item as any).base_unit || 'KG').toUpperCase() === 'PCS' ? 'PCS' : 'KG',
           quantity_kg: Number(item.quantity_kg || item.quantity || 0),
           base_unit_price: baseCost,
           current_sale_price: existingSalePrice,
@@ -314,11 +316,11 @@ export const UpdateStockModal = ({ isOpen, onClose }: UpdateStockModalProps) => 
                     <thead>
                       <tr className="bg-slate-100 dark:bg-[#0F111A] text-slate-700 dark:text-slate-300 font-bold uppercase tracking-wider text-[11px] border-b border-slate-200 dark:border-[#23283B]">
                         <th className="py-2.5 px-3">Product / Variant</th>
-                        <th className="py-2.5 px-3 text-right">Qty (KG)</th>
-                        <th className="py-2.5 px-3 text-right">Buy / KG</th>
-                        <th className="py-2.5 px-3 text-right text-amber-700 dark:text-amber-400">+ DC / KG</th>
+                        <th className="py-2.5 px-3 text-right">Qty</th>
+                        <th className="py-2.5 px-3 text-right">Buy / Unit</th>
+                        <th className="py-2.5 px-3 text-right text-amber-700 dark:text-amber-400">+ DC / Unit</th>
                         <th className="py-2.5 px-3 text-right text-blue-900 dark:text-blue-300 bg-blue-50/60 dark:bg-blue-950/40">Landed Cost</th>
-                        <th className="py-2.5 px-3 w-40 text-center">New Sale Price / KG</th>
+                        <th className="py-2.5 px-3 w-40 text-center">New Sale Price / Unit</th>
                         <th className="py-2.5 px-3 text-right">Margin %</th>
                       </tr>
                     </thead>
@@ -347,9 +349,9 @@ export const UpdateStockModal = ({ isOpen, onClose }: UpdateStockModalProps) => 
                               </div>
                             </td>
 
-                            {/* Qty (KG) */}
+                            {/* Qty */}
                             <td className="py-2.5 px-3 text-right font-mono font-semibold text-slate-800 dark:text-slate-200">
-                              {item.quantity_kg.toLocaleString()} KG
+                              {item.quantity_kg.toLocaleString()} {item.base_unit}
                             </td>
 
                             {/* Buy Price / KG */}

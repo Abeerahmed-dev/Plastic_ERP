@@ -1,4 +1,4 @@
-import { CreateSupplierPaymentInput, PaymentQuery } from './supplier-payments.schemas';
+import { CreateSupplierPaymentInput, PaymentQuery, UpdateSupplierPaymentInput } from './supplier-payments.schemas';
 import * as repo from './supplier-payments.repository';
 import { PaginationMeta } from '../../shared/apiResponse';
 import { NotFoundError } from '../../shared/errors';
@@ -28,4 +28,12 @@ export async function getPayment(id: string) {
 
 export async function clearCheque(paymentId: string) {
   return await repo.clearSupplierCheque(paymentId);
+}
+
+export async function updateSupplierPayment(paymentId: string, data: UpdateSupplierPaymentInput, userId?: string) {
+  return await repo.updateSupplierPayment(paymentId, data, userId);
+}
+
+export async function deleteSupplierPayment(paymentId: string) {
+  return await repo.deleteSupplierPayment(paymentId);
 }

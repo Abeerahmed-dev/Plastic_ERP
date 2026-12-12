@@ -213,7 +213,7 @@ export const ShiftAuditModal: React.FC<ShiftAuditModalProps> = ({ isOpen, onClos
                                     {item.quantity} {item.selected_unit}
                                   </td>
                                   <td className="p-2.5 text-right font-mono text-slate-600 dark:text-slate-400">
-                                    {Number(item.net_kg_processed || 0).toFixed(2)} KG
+                                    {Number(item.net_kg_processed || 0).toFixed((item as any).base_unit === 'PCS' || item.selected_unit === 'PCS' ? 0 : 2)} {(item as any).base_unit || item.selected_unit || 'KG'}
                                   </td>
                                   <td className="p-2.5 text-right font-mono">
                                     Rs. {Number(item.unit_price).toLocaleString()}

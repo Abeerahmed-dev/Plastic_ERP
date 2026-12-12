@@ -1,6 +1,11 @@
 import React from 'react';
 import { X, Printer, CheckCircle2, Wallet, ArrowDownLeft, ArrowUpRight, Receipt, Calendar, User, FileText } from 'lucide-react';
 import sabirLogo from '../../assets/sabirlogo.png';
+import {
+  formatContraNotes,
+  isContraPaymentMethod,
+  resolveContraCounterparty,
+} from '../../utils/contraFormatters';
 
 export interface PaymentReceiptModalProps {
   isOpen: boolean;
@@ -16,6 +21,14 @@ export interface PaymentReceiptModalProps {
     amount?: number;
     payment_method?: string | null;
     notes?: string | null;
+    contra_supplier_id?: string | null;
+    contra_customer_id?: string | null;
+    counterparty_name?: string | null;
+    counterparty_city?: string | null;
+    supplier_name?: string | null;
+    supplier_city?: string | null;
+    customer_name?: string | null;
+    customer_city?: string | null;
   } | null;
   entityType?: 'customer' | 'supplier';
   entityName?: string;
@@ -163,6 +176,14 @@ export const PaymentReceiptModal: React.FC<PaymentReceiptModalProps> = ({
                   {payment.payment_method?.replace(/_/g, ' ') || 'CASH DRAWER'}
                 </span>
               </p>
+              {isContraPaymentMethod(payment.payment_method) && (() => {
+                const { label } = resolveContraCounterparty(payment, entityType);
+                return label ? (
+                  <p className="mt-1 text-xs font-semibold text-gray-800" data-testid="contra-counterparty-label">
+                    {label}
+                  </p>
+                ) : null;
+              })()}
             </div>
 
             <div>
@@ -177,12 +198,16 @@ export const PaymentReceiptModal: React.FC<PaymentReceiptModalProps> = ({
           </div>
 
           {/* Notes */}
-          {payment.notes && (
-            <div className="rounded-lg bg-gray-50 p-3 text-xs text-gray-600">
-              <span className="font-semibold text-gray-700">Remarks / Notes: </span>
-              {payment.notes}
-            </div>
-          )}
+          {(() => {
+            const { name, city } = resolveContraCounterparty(payment, entityType);
+            const cleanedNotes = formatContraNotes(payment.notes, payment.payment_method, name, city);
+            return cleanedNotes ? (
+              <div className="rounded-lg bg-gray-50 p-3 text-xs text-gray-600" data-testid="receipt-notes">
+                <span className="font-semibold text-gray-700">Remarks / Notes: </span>
+                {cleanedNotes}
+              </div>
+            ) : null;
+          })()}
 
           {/* Signature / Stamp line (print only) */}
           <div className="hidden print:flex justify-between pt-12 text-xs text-gray-500">

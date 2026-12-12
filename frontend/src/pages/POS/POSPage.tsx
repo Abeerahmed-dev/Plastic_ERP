@@ -1,8 +1,9 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { ShoppingCart, Trash2, AlertCircle, UserCheck, Lock, UserPlus, RotateCcw, Printer, FileText, Copy, Clock, PauseCircle, Play, CheckCircle2, XCircle, Loader2, Search } from 'lucide-react';
+import { ShoppingCart, Trash2, AlertCircle, UserCheck, Lock, UserPlus, RotateCcw, Printer, FileText, Copy, Clock, PauseCircle, Play, CheckCircle2, XCircle, Loader2, Search, Layers } from 'lucide-react';
 import { productsService } from '../../services/products.service';
+import { settingsService } from '../../services/settings.service';
 import { posService, POSHeldOrder } from '../../services/pos.service';
 import { offlineVaultService, OFFLINE_VAULT_CHANGED_EVENT } from '../../services/offline-vault.service';
 import { offlineMasterCache } from '../../services/offline-master-cache.service';
@@ -25,9 +26,11 @@ import { ShiftAuditModal } from './ShiftAuditModal';
 import { HeldOrdersModal } from './HeldOrdersModal';
 import { HoldConfirmModal } from './HoldConfirmModal';
 import { SupplierPickerModal } from '../../components/Modals/SupplierPickerModal';
+import { MultipleSizeModal, MultipleSizeSelectedItem } from '../../components/Modals/MultipleSizeModal';
 import { compareProducts, formatProductTitle, formatSizeOnly } from '../../utils/productSorting';
 import { invalidateSalesInvoiceQueries, invalidateSupplierPaymentQueries, invalidateAllDomains } from '../../utils/querySync';
 import { erpSyncBus, useErpSync } from '../../utils/erpSyncBus';
+import { computeUnitTotals, getProductUnit, isPcsUnit, isWholeNumberQty } from '../../utils/productUnit';
 
 interface CartItem {
   product_id: string;
@@ -35,6 +38,7 @@ interface CartItem {
   name_urdu?: string | null;
   category?: string;
   quantity: number | string;
+  base_unit?: 'KG' | 'PCS';
   selected_unit: string;
   unit_price: number | string;
   price?: number | string;
@@ -67,7 +71,8 @@ export default function POSPage() {
   const [isHeldOrdersOpen, setIsHeldOrdersOpen] = useState(false);
   const [isHoldConfirmOpen, setIsHoldConfirmOpen] = useState(false);
   const [isSupplierPickerOpen, setIsSupplierPickerOpen] = useState(false);
-  const [slipMode, setSlipMode] = useState<'SINGLE' | 'DUPLICATE'>('SINGLE');
+  const [isMultipleSizeOpen, setIsMultipleSizeOpen] = useState(false);
+  const [slipMode, setSlipMode] = useState<'ORIGINAL' | 'DUPLICATE' | 'BOTH'>('ORIGINAL');
 
   const [lastInvoice, setLastInvoice] = useState<any>(null);
   const [offlinePendingCount, setOfflinePendingCount] = useState<number>(0);
@@ -247,6 +252,7 @@ export default function POSPage() {
         const bagWeight = Number(product.bag_weight_kg || 25.0);
         const fixedRetailKg = Number(product.fixed_retail_price_per_kg || product.sale_price || 0);
         const initialUnitPrice = fixedRetailKg > 0 ? fixedRetailKg : Number(product.sale_price || 0);
+        const prodUnit = getProductUnit(product);
 
         const productName = formatProductTitle(product.name, product.size);
 
@@ -258,7 +264,8 @@ export default function POSPage() {
             name_urdu: product.name_urdu || null,
             category: product.category || product.category_name || '',
             quantity: 1,
-            selected_unit: 'KG',
+            base_unit: prodUnit,
+            selected_unit: prodUnit === 'PCS' ? 'PCS' : 'KG',
             unit_price: initialUnitPrice,
             price: initialUnitPrice,
             fixed_retail_price_per_kg: fixedRetailKg,
@@ -275,6 +282,51 @@ export default function POSPage() {
 
       return newCart;
     });
+  };
+
+  const handleMultipleSizeConfirm = (selectedItems: MultipleSizeSelectedItem[]) => {
+    setCart((prev) => {
+      const next = [...prev];
+      for (const entry of selectedItems) {
+        const product = entry.product;
+        const qty = Math.max(0, Number(entry.quantity) || 0);
+        if (qty <= 0) continue;
+        const unitPrice = Math.max(0, Number(entry.unit_price) || 0);
+        const existingIdx = next.findIndex((item) => item.product_id === product.id);
+        if (existingIdx >= 0) {
+          const mergedQty = Math.round(((Number(next[existingIdx].quantity) || 0) + qty) * 100) / 100;
+          next[existingIdx] = {
+            ...next[existingIdx],
+            quantity: mergedQty,
+            unit_price: unitPrice,
+            price: unitPrice,
+          };
+        } else {
+          const bagWeight = Number(product.bag_weight_kg || 25.0);
+          const fixedRetailKg = Number(product.fixed_retail_price_per_kg || product.sale_price || 0);
+          const prodUnit = getProductUnit(product);
+          next.push({
+            product_id: product.id,
+            productName: formatProductTitle(product.name, product.size),
+            name_urdu: product.name_urdu || null,
+            category: product.category || product.category_name || '',
+            quantity: qty,
+            base_unit: prodUnit,
+            selected_unit: prodUnit === 'PCS' ? 'PCS' : 'KG',
+            unit_price: unitPrice,
+            price: unitPrice,
+            fixed_retail_price_per_kg: fixedRetailKg,
+            current_stock: Number(product.total_stock_kg ?? product.current_stock ?? 0),
+            bag_weight_kg: bagWeight,
+            rolling_avg_cost_per_kg: Number(product.rolling_avg_cost_per_kg || product.cost_price || 0),
+          });
+        }
+      }
+      return next;
+    });
+    setTimeout(() => {
+      focusField('pos-product-search', true);
+    }, 50);
   };
 
   const handleEnterSingleMatch = () => {
@@ -335,8 +387,8 @@ export default function POSPage() {
           updated.price = updates.unit_price;
         }
 
-        // If unit changes, scale price proportionally based on bag weight
-        if (updates.selected_unit && updates.selected_unit !== item.selected_unit) {
+        // If unit changes on KG products, scale price proportionally based on bag weight
+        if (item.base_unit !== 'PCS' && updates.selected_unit && updates.selected_unit !== item.selected_unit) {
           const oldMultiplier =
             item.selected_unit.toLowerCase() === 'bag' || item.selected_unit.toLowerCase() === 'bora'
               ? item.bag_weight_kg
@@ -371,20 +423,21 @@ export default function POSPage() {
     0
   );
 
-  const totalWeightKg = cart.reduce((acc, item) => {
-    const isItemReturn = Number(item.quantity) < 0;
-    const absQty = Math.abs(Number(item.quantity) || 0);
-    const unitMultiplier = (item.selected_unit?.toLowerCase() === 'bag' || item.selected_unit?.toLowerCase() === 'bora')
-      ? Number(item.bag_weight_kg || 25.0)
-      : 1.0;
-    const kg = absQty * unitMultiplier;
-    return isItemReturn ? acc - kg : acc + kg;
-  }, 0);
-  const formattedTotalWeight = Number(totalWeightKg.toFixed(2)).toString();
+  const cartUnitTotals = computeUnitTotals(cart, { preserveReturnSign: true, kgPrecision: 2 });
+  const cartQtySummary = [
+    cartUnitTotals.hasKgItems ? `${cartUnitTotals.formattedTotalWeight} KG` : null,
+    cartUnitTotals.hasPcsItems ? `${cartUnitTotals.formattedTotalPieces} PCS` : null,
+  ]
+    .filter(Boolean)
+    .join(' + ') || '0 KG';
 
   const effectiveDiscount = isCashier ? 0 : discount;
   const effectiveDeliveryCharges = Math.max(0, Number(deliveryCharges) || 0);
-  const effectiveSlipCharges = Math.max(0, Number(slipCharges) || 0);
+  const { data: additionalCharges } = useQuery({
+    queryKey: ['additional-charges'],
+    queryFn: () => settingsService.getAdditionalCharges(),
+  });
+  const effectiveSlipCharges = Math.max(0, Number(additionalCharges?.slip_charges ?? 2));
   const netBeforeCredit = Math.max(0, subtotal - effectiveDiscount + effectiveDeliveryCharges + effectiveSlipCharges);
   const appliedCredit = hasCreditBalance ? Math.min(netBeforeCredit, availableCredit) : 0;
   const total = Math.max(0, netBeforeCredit - appliedCredit);
@@ -439,7 +492,6 @@ export default function POSPage() {
         : (invoice.change_returned ?? Math.max(0, (activeMethod === 'SPLIT' ? (effectiveSplitCash + effectiveSplitBank) : effectiveAmountPaid) - total));
       const balanceDue = Math.max(0, total - effectiveAmountPaid);
 
-      const isDuplicateMode = slipMode === 'DUPLICATE';
       const receiptData = {
         invoice: {
           ...invoice,
@@ -449,6 +501,9 @@ export default function POSPage() {
           payment_method: activeMethod,
           bank_name: selectedBank ? selectedBank.bank_name : (invoice.bank_name || undefined),
           supplier_name: selectedSupplier ? selectedSupplier.name : (invoice.supplier_name || undefined),
+          supplier_city: selectedSupplier ? (selectedSupplier.city || null) : (invoice.supplier_city ?? null),
+          counterparty_name: selectedSupplier ? selectedSupplier.name : (invoice.counterparty_name || invoice.supplier_name || undefined),
+          counterparty_city: selectedSupplier ? (selectedSupplier.city || null) : (invoice.counterparty_city ?? invoice.supplier_city ?? null),
           paid_amount: effectiveAmountPaid,
           cash_tendered: tendered,
           change_returned: returned,
@@ -459,8 +514,8 @@ export default function POSPage() {
         items: [...cart],
         cashierName: user?.name || 'Cashier',
         customerName: selectedCustomerName,
-        isDuplicate: false,
-        printBoth: isDuplicateMode, // When DUPLICATE is selected: prints 2 slips (Original + Duplicate). When SINGLE: prints only Original.
+        isDuplicate: slipMode === 'DUPLICATE',
+        printBoth: slipMode === 'BOTH',
       };
 
       setLastInvoice(receiptData);
@@ -545,6 +600,10 @@ export default function POSPage() {
         payment_method: activeMethod,
         bank_account_id: (activeMethod === 'BANK' || activeMethod === 'SPLIT') ? (selectedBankAccountId || undefined) : undefined,
         supplier_id: activeMethod === 'DIRECT_TO_SUPPLIER' ? (selectedSupplierId || undefined) : undefined,
+        supplier_name: activeMethod === 'DIRECT_TO_SUPPLIER' ? (selectedSupplier?.name || undefined) : undefined,
+        supplier_city: activeMethod === 'DIRECT_TO_SUPPLIER' ? (selectedSupplier?.city || null) : null,
+        counterparty_name: activeMethod === 'DIRECT_TO_SUPPLIER' ? (selectedSupplier?.name || undefined) : undefined,
+        counterparty_city: activeMethod === 'DIRECT_TO_SUPPLIER' ? (selectedSupplier?.city || null) : null,
         split_cash_amount: isSplit ? effectiveSplitCash : undefined,
         split_bank_amount: isSplit ? effectiveSplitBank : undefined,
         created_by_name: user?.name || 'Cashier',
@@ -557,7 +616,6 @@ export default function POSPage() {
       // Persist decremented stock in master cache so page reloads stay accurate offline
       void offlineMasterCache.adjustCachedProductStock(orderData.items);
 
-      const isDuplicateMode = slipMode === 'DUPLICATE';
       const receiptData = {
         invoice: {
           id: savedRecord.id,
@@ -574,6 +632,9 @@ export default function POSPage() {
           payment_method: activeMethod,
           bank_name: selectedBank ? selectedBank.bank_name : undefined,
           supplier_name: selectedSupplier ? selectedSupplier.name : undefined,
+          supplier_city: selectedSupplier ? (selectedSupplier.city || null) : null,
+          counterparty_name: selectedSupplier ? selectedSupplier.name : undefined,
+          counterparty_city: selectedSupplier ? (selectedSupplier.city || null) : null,
           paid_amount: effectiveAmountPaid,
           cash_tendered: tendered,
           change_returned: returned,
@@ -585,8 +646,8 @@ export default function POSPage() {
         items: [...cart],
         cashierName: user?.name || 'Cashier',
         customerName: selectedCustomerName,
-        isDuplicate: false,
-        printBoth: isDuplicateMode,
+        isDuplicate: slipMode === 'DUPLICATE',
+        printBoth: slipMode === 'BOTH',
       };
 
       setLastInvoice(receiptData);
@@ -701,7 +762,10 @@ export default function POSPage() {
 
     const rawItems = order.items || [];
     const restoredSupplierId = (rawItems[0] as any)?._pos_supplier_id || (order as any).supplier_id || '';
-    const cleanedItems = rawItems.map(({ _pos_supplier_id, ...rest }: any) => rest);
+    const cleanedItems = rawItems.map(({ _pos_supplier_id, ...rest }: any) => ({
+      ...rest,
+      base_unit: rest.base_unit || (isPcsUnit(rest.selected_unit) ? 'PCS' : 'KG'),
+    }));
     setCart(cleanedItems);
     setSelectedCustomerId(order.customer_id || '');
     setDiscount(Number(order.discount || 0));
@@ -712,8 +776,10 @@ export default function POSPage() {
     setSplitBankAmount(order.split_bank_amount !== null && order.split_bank_amount !== undefined ? Number(order.split_bank_amount) : '');
     setSelectedBankAccountId(order.bank_account_id || '');
     setSelectedSupplierId(restoredSupplierId);
-    if (order.slip_mode === 'DUPLICATE' || order.slip_mode === 'SINGLE') {
-      setSlipMode(order.slip_mode as any);
+    if (order.slip_mode === 'ORIGINAL' || order.slip_mode === 'DUPLICATE' || order.slip_mode === 'BOTH') {
+      setSlipMode(order.slip_mode);
+    } else if (order.slip_mode === 'SINGLE') {
+      setSlipMode('ORIGINAL');
     }
 
     deleteHeldOrderMutation.mutate(order.id);
@@ -727,6 +793,14 @@ export default function POSPage() {
       } else {
         toast.error('Please enter valid quantities for all cart items.');
       }
+      return;
+    }
+
+    const invalidPcsItem = cart.find(
+      (item) => (item.base_unit === 'PCS' || isPcsUnit(item.selected_unit)) && !isWholeNumberQty(Number(item.quantity))
+    );
+    if (invalidPcsItem) {
+      toast.error(`"${invalidPcsItem.productName}" is sold in Pieces (PCS), so quantity must be a whole number.`);
       return;
     }
 
@@ -810,8 +884,12 @@ export default function POSPage() {
       // Toggle Slip Mode: Alt + P or F6
       if ((e.altKey && (e.key === 'p' || e.key === 'P')) || e.key === 'F6') {
         e.preventDefault();
-        setSlipMode((prev) => (prev === 'SINGLE' ? 'DUPLICATE' : 'SINGLE'));
-        toast.info(`Slip Mode: ${slipMode === 'SINGLE' ? 'Duplicate (2 Slips)' : 'Single (1 Slip)'}`);
+        setSlipMode((prev) => {
+          const next = prev === 'ORIGINAL' ? 'DUPLICATE' : prev === 'DUPLICATE' ? 'BOTH' : 'ORIGINAL';
+          const label = next === 'ORIGINAL' ? 'Original (1 Slip)' : next === 'DUPLICATE' ? 'Duplicate (1 Slip)' : 'Both (2 Slips)';
+          toast.info(`Slip Mode: ${label}`);
+          return next;
+        });
         return;
       }
 
@@ -961,6 +1039,18 @@ return (
                   {heldOrders.length}
                 </span>
               </button>
+
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="pos-multiple-size-btn"
+                onClick={() => setIsMultipleSizeOpen(true)}
+                className="flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-bold bg-orange-500 hover:bg-orange-600 text-white shadow-2xs transition-all cursor-pointer whitespace-nowrap"
+                title="Add multiple sizes of a product at once"
+              >
+                <Layers className="w-3.5 h-3.5" />
+                <span>Multiple Size</span>
+              </button>
             </div>
 
             <div className="flex items-center gap-1.5">
@@ -1085,6 +1175,7 @@ return (
                   ? (p.fixed_retail_price_per_kg || p.sale_price)
                   : p.sale_price;
                 const stockKg = Number(p.total_stock_kg ?? p.current_stock ?? 0);
+                const prodUnit = getProductUnit(p);
                 const isOutOfStock = stockKg <= 0;
                 const isHighlighted = idx === highlightedProductIndex;
 
@@ -1106,8 +1197,8 @@ return (
                     }`}
                     title={
                       isOutOfStock
-                        ? `${p.name} - Rs. ${displayPrice} / KG (${stockKg} KG Available - Overdraft Sale)`
-                        : `${p.name} - Rs. ${displayPrice} / KG (${stockKg} KG Available)`
+                        ? `${p.name} - Rs. ${displayPrice} / ${prodUnit} (${stockKg} ${prodUnit} Available - Overdraft Sale)`
+                        : `${p.name} - Rs. ${displayPrice} / ${prodUnit} (${stockKg} ${prodUnit} Available)`
                     }
                   >
                     {/* Top: Category & Stock Badge */}
@@ -1120,8 +1211,8 @@ return (
                         {p.category || p.category_name || 'Item'}
                       </span>
                       {isOutOfStock ? (
-                        <span className="text-[9px] font-black px-1.5 py-0.5 rounded shrink-0 bg-amber-500 text-white shadow-2xs uppercase tracking-tight" title="0 KG on shelf - Overdraft enabled">
-                          {stockKg} KG
+                        <span className="text-[9px] font-black px-1.5 py-0.5 rounded shrink-0 bg-amber-500 text-white shadow-2xs uppercase tracking-tight" title={`0 ${prodUnit} on shelf - Overdraft enabled`}>
+                          {stockKg} {prodUnit}
                         </span>
                       ) : (
                         <span
@@ -1131,7 +1222,7 @@ return (
                               : 'text-amber-700 bg-amber-50 dark:bg-amber-950/40 dark:text-amber-400 dark:border dark:border-amber-800/40'
                           }`}
                         >
-                          {stockKg} KG
+                          {stockKg} {prodUnit}
                         </span>
                       )}
                     </div>
@@ -1180,7 +1271,7 @@ return (
                               isOutOfStock ? 'text-amber-600 dark:text-amber-400' : 'text-slate-500 dark:text-slate-400'
                             }`}
                           >
-                            /KG
+                            /{prodUnit}
                           </span>
                         </span>
                       </div>
@@ -1255,7 +1346,7 @@ return (
             <span>Cart ({cart.length})</span>
           </span>
           <span className="text-[11px] font-bold font-mono text-slate-600 dark:text-slate-400">
-            {formattedTotalWeight} KG • Sub: Rs. {subtotal.toLocaleString()}
+            {cartQtySummary} • Sub: Rs. {subtotal.toLocaleString()}
           </span>
         </div>
 
@@ -1269,14 +1360,18 @@ return (
             </div>
           ) : (
             cart.map((item, cartIdx) => {
-              const unitMultiplier = (item.selected_unit.toLowerCase() === 'bag' || item.selected_unit.toLowerCase() === 'bora')
-                ? item.bag_weight_kg
-                : 1.0;
+              const isItemPcs = item.base_unit === 'PCS' || isPcsUnit(item.selected_unit);
+              const unitMultiplier = isItemPcs
+                ? 1.0
+                : (item.selected_unit.toLowerCase() === 'bag' || item.selected_unit.toLowerCase() === 'bora')
+                  ? item.bag_weight_kg
+                  : 1.0;
 
               const itemQtyKg = (Number(item.quantity) || 0) * unitMultiplier;
               const liveStockKg = Number(item.current_stock || 0);
               const isOverdraft = itemQtyKg > liveStockKg;
               const deferredQtyKg = Math.max(0, itemQtyKg - Math.max(0, liveStockKg));
+              const stockUnitLabel = isItemPcs ? 'PCS' : 'KG';
 
               return (
                 <div
@@ -1294,7 +1389,7 @@ return (
                       {isOverdraft && (
                         <span
                           className="text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-amber-100 border border-amber-300 text-amber-800 dark:bg-amber-950/60 dark:border-amber-700 dark:text-amber-300 uppercase tracking-tight shrink-0"
-                          title={`Available Stock: ${liveStockKg} KG | Backorder: ${deferredQtyKg.toFixed(1)} KG deferred`}
+                          title={`Available Stock: ${liveStockKg} ${stockUnitLabel} | Backorder: ${deferredQtyKg.toFixed(isItemPcs ? 0 : 1)} ${stockUnitLabel} deferred`}
                         >
                           Overdraft
                         </span>
@@ -1313,27 +1408,33 @@ return (
                   {isOverdraft && (
                     <div className="flex items-center gap-1 text-[10px] text-amber-800 bg-amber-50/90 p-1 rounded border border-amber-300/80 font-medium my-1 dark:bg-amber-950/40 dark:border-amber-800/60 dark:text-amber-300">
                       <AlertCircle className="w-3 h-3 shrink-0 text-amber-600 dark:text-amber-400" />
-                      Backorder: {deferredQtyKg.toFixed(1)} KG deferred to pending delivery
+                      Backorder: {deferredQtyKg.toFixed(isItemPcs ? 0 : 1)} {stockUnitLabel} deferred to pending delivery
                     </div>
                   )}
 
                   {/* Bottom: Unit, Quantity & Line Total Price (Editable custom price) */}
                   <div className="flex justify-between items-center gap-2 mt-1">
                     <div className="flex items-center gap-1.5">
-                      <select
-                        value={item.selected_unit}
-                        onChange={(e) => updateCartItem(item.product_id, { selected_unit: e.target.value })}
-                        className="text-[11px] bg-white border border-slate-300 rounded px-1.5 py-0.5 font-semibold text-slate-700 focus:outline-none shadow-2xs dark:bg-[#161925] dark:border-[#2D3349] dark:text-slate-200"
-                      >
-                        <option value="KG">KG</option>
-                        <option value="Bag">Bag ({item.bag_weight_kg}k)</option>
-                      </select>
+                      {isItemPcs ? (
+                        <span className="text-[11px] bg-indigo-50 border border-indigo-200 rounded px-2 py-0.5 font-bold text-indigo-700 dark:bg-indigo-950/40 dark:border-indigo-700/60 dark:text-indigo-300">
+                          PCS
+                        </span>
+                      ) : (
+                        <select
+                          value={item.selected_unit}
+                          onChange={(e) => updateCartItem(item.product_id, { selected_unit: e.target.value })}
+                          className="text-[11px] bg-white border border-slate-300 rounded px-1.5 py-0.5 font-semibold text-slate-700 focus:outline-none shadow-2xs dark:bg-[#161925] dark:border-[#2D3349] dark:text-slate-200"
+                        >
+                          <option value="KG">KG</option>
+                          <option value="Bag">Bag ({item.bag_weight_kg}k)</option>
+                        </select>
+                      )}
 
                       <input
                         id={`pos-cart-qty-${item.product_id}`}
                         type="number"
-                        step="any"
-                        min={0.001}
+                        step={isItemPcs ? 1 : 'any'}
+                        min={isItemPcs ? 1 : 0.001}
                         value={item.quantity === '' ? '' : item.quantity}
                         onFocus={(e) => e.target.select()}
                         onChange={(e) => {
@@ -1477,26 +1578,6 @@ return (
                   min="0"
                   value={deliveryCharges || ''}
                   onChange={(e) => setDeliveryCharges(Math.max(0, parseFloat(e.target.value) || 0))}
-                  className="w-full text-right text-xs font-bold rounded-md py-1 px-1.5 bg-white border border-slate-300 dark:bg-[#161925] dark:border-[#2D3349] dark:text-white"
-                  placeholder="0"
-                />
-              </div>
-
-              <div className="col-span-3">
-                <label className="text-[10px] font-semibold text-slate-500 block mb-0.5 truncate dark:text-slate-400">
-                  Slip (Rs)
-                </label>
-                <input
-                  type="number"
-                  min="0"
-                  value={slipCharges === '' ? '' : slipCharges}
-                  onFocus={(e) => e.target.select()}
-                  onChange={(e) => setSlipCharges(e.target.value === '' ? '' : Math.max(0, parseFloat(e.target.value) || 0))}
-                  onBlur={() => {
-                    if (slipCharges === '' || Number(slipCharges) < 0) {
-                      setSlipCharges(0);
-                    }
-                  }}
                   className="w-full text-right text-xs font-bold rounded-md py-1 px-1.5 bg-white border border-slate-300 dark:bg-[#161925] dark:border-[#2D3349] dark:text-white"
                   placeholder="0"
                 />
@@ -1853,31 +1934,43 @@ return (
               <span className="text-base text-blue-600 font-black font-mono dark:text-sky-400">Rs. {total.toLocaleString()}</span>
             </div>
 
-            {/* Slip Type Options */}
-            <div className="grid grid-cols-2 gap-1">
+            {/* Slip Type Options (Original / Duplicate / Both on 1 line) */}
+            <div className="grid grid-cols-3 gap-1">
               <button
                 type="button"
-                onClick={() => setSlipMode('SINGLE')}
-                className={`py-1 px-2 rounded text-[11px] font-bold transition-all border flex items-center justify-center gap-1 cursor-pointer ${
-                  slipMode === 'SINGLE'
+                onClick={() => setSlipMode('ORIGINAL')}
+                className={`py-1 px-1.5 rounded text-[11px] font-bold transition-all border flex items-center justify-center gap-1 cursor-pointer ${
+                  slipMode === 'ORIGINAL'
                     ? 'bg-gradient-to-r from-amber-400 via-amber-500 to-amber-600 text-slate-950 font-bold border-amber-500 shadow-sm'
                     : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50 dark:bg-[#161925] dark:text-slate-300 dark:border-[#2D3349] dark:hover:bg-[#1e2337]'
                 }`}
               >
-                <FileText className="w-3 h-3" />
-                <span>Single (1 Slip)</span>
+                <FileText className="w-3 h-3 shrink-0" />
+                <span>Original</span>
               </button>
               <button
                 type="button"
                 onClick={() => setSlipMode('DUPLICATE')}
-                className={`py-1 px-2 rounded text-[11px] font-bold transition-all border flex items-center justify-center gap-1 cursor-pointer ${
+                className={`py-1 px-1.5 rounded text-[11px] font-bold transition-all border flex items-center justify-center gap-1 cursor-pointer ${
                   slipMode === 'DUPLICATE'
                     ? 'bg-gradient-to-r from-amber-400 via-amber-500 to-amber-600 text-slate-950 font-bold border-amber-500 shadow-sm'
                     : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50 dark:bg-[#161925] dark:text-slate-300 dark:border-[#2D3349] dark:hover:bg-[#1e2337]'
                 }`}
               >
-                <Copy className="w-3 h-3" />
-                <span>Duplicate (2 Slips)</span>
+                <Copy className="w-3 h-3 shrink-0" />
+                <span>Duplicate</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSlipMode('BOTH')}
+                className={`py-1 px-1.5 rounded text-[11px] font-bold transition-all border flex items-center justify-center gap-1 cursor-pointer ${
+                  slipMode === 'BOTH'
+                    ? 'bg-gradient-to-r from-amber-400 via-amber-500 to-amber-600 text-slate-950 font-bold border-amber-500 shadow-sm'
+                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50 dark:bg-[#161925] dark:text-slate-300 dark:border-[#2D3349] dark:hover:bg-[#1e2337]'
+                }`}
+              >
+                <Copy className="w-3 h-3 shrink-0" />
+                <span>Both</span>
               </button>
             </div>
 
@@ -1952,6 +2045,15 @@ return (
         suppliers={suppliers}
         selectedSupplierId={selectedSupplierId}
         onSelect={(supplier) => setSelectedSupplierId(supplier.id)}
+      />
+
+      {/* Multiple Size Selection Modal */}
+      <MultipleSizeModal
+        isOpen={isMultipleSizeOpen}
+        onClose={() => setIsMultipleSizeOpen(false)}
+        products={sortedProducts}
+        mode="POS"
+        onConfirm={handleMultipleSizeConfirm}
       />
 
       </div>

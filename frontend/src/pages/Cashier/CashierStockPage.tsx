@@ -75,12 +75,13 @@ export default function CashierStockPage() {
                   <th className="px-6 py-4">Product Name</th>
                   <th className="px-6 py-4">Size</th>
                   <th className="px-6 py-4">Category</th>
-                  <th className="px-6 py-4 text-right">Available Stock (KG)</th>
+                  <th className="px-6 py-4 text-right">Available Stock</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 bg-white">
                 {filteredProducts.map((p) => {
                   const stock = Number(p.total_stock_kg || p.current_stock || 0);
+                  const unitLabel = (p.base_unit || p.uom_abbreviation || 'KG').toUpperCase() === 'PCS' ? 'PCS' : 'KG';
 
                   return (
                     <tr key={p.id} className="hover:bg-slate-50/70 transition-colors">
@@ -105,7 +106,7 @@ export default function CashierStockPage() {
                         </span>
                       </td>
                       <td className="px-6 py-4 whitespace-nowrap text-right font-mono font-bold text-slate-900 text-base">
-                        {formatNumber(stock)} KG
+                        {formatNumber(stock)} {unitLabel}
                       </td>
                     </tr>
                   );

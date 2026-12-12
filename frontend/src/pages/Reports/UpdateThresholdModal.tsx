@@ -31,8 +31,9 @@ export function UpdateThresholdModal({ isOpen, onClose, product }: UpdateThresho
       });
     },
     onSuccess: () => {
+      const unitLabel = (product?.base_unit || 'KG').toUpperCase() === 'PCS' ? 'PCS' : 'KG';
       toast.success(
-        `Low stock threshold updated to ${Number(threshold || 0)} KG for ${product?.product_name || 'product'}`
+        `Low stock threshold updated to ${Number(threshold || 0)} ${unitLabel} for ${product?.product_name || 'product'}`
       );
       invalidateProductQueries(qc);
       erpSyncBus.emit('product');
@@ -46,6 +47,7 @@ export function UpdateThresholdModal({ isOpen, onClose, product }: UpdateThresho
 
   if (!isOpen || !product) return null;
 
+  const unitLabel = (product.base_unit || 'KG').toUpperCase() === 'PCS' ? 'PCS' : 'KG';
   const currentStock = product.stock_on_hand !== undefined ? product.stock_on_hand : product.current_stock_kg || 0;
   const numVal = parseFloat(threshold) || 0;
   const willBeLow = numVal > 0 && currentStock <= numVal;
@@ -103,19 +105,19 @@ export function UpdateThresholdModal({ isOpen, onClose, product }: UpdateThresho
             <div className="flex justify-between items-center">
               <span className="text-slate-500 dark:text-slate-400">Current Stock on Hand:</span>
               <span className="font-bold text-slate-900 dark:text-white font-mono">
-                {currentStock.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} KG
+                {currentStock.toLocaleString(undefined, { minimumFractionDigits: unitLabel === 'PCS' ? 0 : 2, maximumFractionDigits: unitLabel === 'PCS' ? 0 : 2 })} {unitLabel}
               </span>
             </div>
           </div>
 
           <div>
             <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5 uppercase tracking-wider">
-              Alert Threshold (KG) <span className="text-red-500">*</span>
+              Alert Threshold ({unitLabel}) <span className="text-red-500">*</span>
             </label>
             <div className="relative">
               <input
                 type="number"
-                step="any"
+                step={unitLabel === 'PCS' ? '1' : 'any'}
                 min="0"
                 value={threshold}
                 onChange={(e) => setThreshold(e.target.value)}
@@ -124,11 +126,11 @@ export function UpdateThresholdModal({ isOpen, onClose, product }: UpdateThresho
                 className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#121520] text-sm text-slate-900 dark:text-white font-mono focus:outline-none focus:ring-2 focus:ring-amber-500 focus:border-transparent transition"
               />
               <span className="absolute right-3.5 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400 dark:text-slate-500">
-                KG
+                {unitLabel}
               </span>
             </div>
             <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
-              When physical stock drops at or below this value, an amber/red warning will alert accountants & staff. Set to 0 to disable.
+              When physical stock drops at or below this value, an amber/red warning will alert accountants &amp; staff. Set to 0 to disable.
             </p>
           </div>
 
@@ -137,7 +139,7 @@ export function UpdateThresholdModal({ isOpen, onClose, product }: UpdateThresho
               <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
               <div>
                 <span className="font-bold">Stock Deficit Notice: </span>
-                Current stock ({currentStock} KG) is already at or below this new threshold ({numVal} KG). Setting this will immediately flag this item as Low Stock.
+                Current stock ({currentStock} {unitLabel}) is already at or below this new threshold ({numVal} {unitLabel}). Setting this will immediately flag this item as Low Stock.
               </div>
             </div>
           )}

@@ -2,6 +2,8 @@ import React from 'react';
 import { CheckCircle2, RotateCcw, AlertCircle } from 'lucide-react';
 import sabirLogo from '../../assets/sabirlogo.png';
 import { getUrduProductName, getUrduText } from '../../utils/bilingual';
+import { computeUnitTotals, getLineItemUnitLabel, isPcsUnit } from '../../utils/productUnit';
+import { isContraPaymentMethod, resolveContraCounterparty } from '../../utils/contraFormatters';
 
 interface A4SalesInvoiceProps {
   data: any;
@@ -153,13 +155,13 @@ export const A4SalesInvoice: React.FC<A4SalesInvoiceProps> = ({ data }) => {
       baseName = rawEnglishName.slice(0, -(` - ${sizePart}`.length)).trim();
     }
 
-    const key = baseName.trim().toLowerCase();
+    const key = `${baseName.trim().toLowerCase()}__${isPcsUnit(item.base_unit || item.selected_unit || item.unit) ? 'PCS' : 'KG'}`;
     const qty = Number(item.quantity ?? item.qty ?? 0);
+    const unit = getLineItemUnitLabel(item);
     const bagWeight = Number(item.bag_weight_kg || item.category_bag_weight_kg || item.product?.bag_weight_kg || 25);
-    if (bagWeight > 0) {
+    if (!isPcsUnit(unit) && bagWeight > 0) {
       totalBagsRaw += qty / bagWeight;
     }
-    const unit = item.selected_unit || item.unit || 'KG';
     const unitPrice = Number(item.unit_price ?? item.price ?? 0);
     const totalPrice = Number(item.total_price ?? item.total ?? qty * unitPrice);
     const code = item.product_code || item.code || item.product?.code || '';
@@ -220,8 +222,15 @@ export const A4SalesInvoice: React.FC<A4SalesInvoiceProps> = ({ data }) => {
 
   const groupedItems = Array.from(groupedMap.values());
 
-  const totalWeight = groupedItems.reduce((sum, item) => sum + item.totalQty, 0);
-  const formattedTotalWeight = Number(totalWeight.toFixed(3)).toString();
+  const {
+    formattedTotalWeight,
+    formattedTotalPieces,
+    hasKgItems,
+    hasPcsItems,
+  } = computeUnitTotals(
+    groupedItems.map((item) => ({ quantity: item.totalQty, unit: item.unit })),
+    { convertBagsToKg: false, kgPrecision: 3 }
+  );
   const totalBags = Math.round(totalBagsRaw * 100) / 100;
   const formattedTotalBags = Number(totalBags.toFixed(2)).toLocaleString('en-PK');
 
@@ -305,15 +314,21 @@ export const A4SalesInvoice: React.FC<A4SalesInvoiceProps> = ({ data }) => {
           </div>
         </div>
 
-        {/* Two-Tone Title Banner (Black Left + White Right with Border) */}
-        <div className="flex border-2 border-black max-w-xs mx-auto my-2 text-xs font-black overflow-hidden rounded shadow-2xs">
-          <div className="w-1/2 bg-black text-white py-1 px-2 text-center tracking-wider uppercase flex items-center justify-center">
-            {billTypeTitle}
+        {/* Title Banner: Solid Black Bar for Duplicate, Two-Tone for Original */}
+        {isDuplicate ? (
+          <div className="w-full bg-black text-white py-1.5 px-4 my-2 text-center text-xs font-black tracking-widest uppercase rounded shadow-2xs">
+            {billTypeTitle} | DUPLICATE COPY
           </div>
-          <div className="w-1/2 bg-white text-black py-1 px-2 text-center tracking-wider flex items-center justify-center border-l-2 border-black">
-            {copyBadgeText}
+        ) : (
+          <div className="flex border-2 border-black max-w-xs mx-auto my-2 text-xs font-black overflow-hidden rounded shadow-2xs">
+            <div className="w-1/2 bg-black text-white py-1 px-2 text-center tracking-wider uppercase flex items-center justify-center">
+              {billTypeTitle}
+            </div>
+            <div className="w-1/2 bg-white text-black py-1 px-2 text-center tracking-wider flex items-center justify-center border-l-2 border-black">
+              {copyBadgeText}
+            </div>
           </div>
-        </div>
+        )}
       </div>
 
       {/* Dotted / Dashed Separator */}
@@ -508,34 +523,58 @@ export const A4SalesInvoice: React.FC<A4SalesInvoiceProps> = ({ data }) => {
           ))}
         </tbody>
         <tfoot>
-          <tr className="border-t-2 border-black border-b border-black font-bold text-xs bg-slate-50">
-            <td colSpan={2} className="py-2 px-2 text-left font-black">
-              Total Weight:
-            </td>
-            <td className="py-2 px-2 text-left text-slate-500 font-normal text-[11px]">
-              {groupedItems.length} Products ({groupedItems.reduce((acc, g) => acc + g.variants.length, 0)} Items • {formattedTotalBags} Bags)
-            </td>
-            <td className="py-2 px-2 text-center font-mono font-black whitespace-nowrap">
-              {formattedTotalWeight}
-            </td>
-            <td className="py-2 px-2 text-center font-black">
-              KG
-            </td>
-            <td className="py-2 px-2"></td>
-            <td className="py-2 px-2 text-right font-mono font-black whitespace-nowrap">
-              Rs. {formatDecimal(subtotal)}
-            </td>
-          </tr>
+          {(hasKgItems || !hasPcsItems) && (
+            <tr className="border-t-2 border-black border-b border-black font-bold text-xs bg-slate-50">
+              <td colSpan={2} className="py-2 px-2 text-left font-black">
+                Total Weight:
+              </td>
+              <td className="py-2 px-2 text-left text-slate-500 font-normal text-[11px]">
+                {groupedItems.length} Products ({groupedItems.reduce((acc, g) => acc + g.variants.length, 0)} Items{isPurchase ? ` • ${formattedTotalBags} Bags` : ''})
+              </td>
+              <td className="py-2 px-2 text-center font-mono font-black whitespace-nowrap">
+                {formattedTotalWeight}
+              </td>
+              <td className="py-2 px-2 text-center font-black">
+                KG
+              </td>
+              <td className="py-2 px-2"></td>
+              <td className="py-2 px-2 text-right font-mono font-black whitespace-nowrap">
+                Rs. {formatDecimal(subtotal)}
+              </td>
+            </tr>
+          )}
+          {hasPcsItems && (
+            <tr className={`${hasKgItems ? 'border-b border-black' : 'border-t-2 border-black border-b border-black'} font-bold text-xs bg-slate-50`}>
+              <td colSpan={2} className="py-2 px-2 text-left font-black">
+                Total Pieces:
+              </td>
+              <td className="py-2 px-2 text-left text-slate-500 font-normal text-[11px]">
+                {hasKgItems ? '' : `${groupedItems.length} Products (${groupedItems.reduce((acc, g) => acc + g.variants.length, 0)} Items)`}
+              </td>
+              <td className="py-2 px-2 text-center font-mono font-black whitespace-nowrap">
+                {formattedTotalPieces}
+              </td>
+              <td className="py-2 px-2 text-center font-black">
+                PCS
+              </td>
+              <td className="py-2 px-2"></td>
+              <td className="py-2 px-2 text-right font-mono font-black whitespace-nowrap">
+                {hasKgItems ? '' : `Rs. ${formatDecimal(subtotal)}`}
+              </td>
+            </tr>
+          )}
         </tfoot>
       </table>
 
       {/* ── Financial Summary & Returns Block ── */}
       <div className="flex justify-end my-3">
         <div className="w-80 border border-black rounded-lg p-3 text-xs space-y-1.5 bg-white">
-          <div className="flex justify-between text-slate-700">
-            <span className="font-semibold">Total Bags:</span>
-            <span className="font-mono font-bold">{formattedTotalBags}</span>
-          </div>
+          {isPurchase && hasKgItems && (
+            <div className="flex justify-between text-slate-700">
+              <span className="font-semibold">Total Bags:</span>
+              <span className="font-mono font-bold">{formattedTotalBags}</span>
+            </div>
+          )}
           <div className="flex justify-between text-slate-700">
             <span className="font-semibold">Gross Subtotal:</span>
             <span className="font-mono font-bold">Rs. {formatDecimal(subtotal)}</span>
@@ -562,13 +601,6 @@ export const A4SalesInvoice: React.FC<A4SalesInvoiceProps> = ({ data }) => {
             </div>
           )}
 
-          {slipCharges > 0 && (
-            <div className="flex justify-between text-indigo-700 font-semibold">
-              <span>Slip Charges:</span>
-              <span className="font-mono font-bold">+ Rs. {formatDecimal(slipCharges)}</span>
-            </div>
-          )}
-
           {childReturns.length > 0 && (
             <>
               <div className="flex justify-between text-rose-700 font-semibold">
@@ -588,6 +620,25 @@ export const A4SalesInvoice: React.FC<A4SalesInvoiceProps> = ({ data }) => {
             <span className="font-mono font-bold">Rs. {formatDecimal(paidAmount)}</span>
           </div>
 
+          {isContraPaymentMethod(invoice.payment_method) && (() => {
+            const { label } = resolveContraCounterparty(invoice, isPurchase ? 'supplier' : 'customer');
+            return (
+              <div className="pt-1 border-t border-dashed border-slate-300">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-slate-700">Payment Method:</span>
+                  <span className="inline-block rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-mono font-bold text-black border border-slate-300">
+                    {String(invoice.payment_method).replace(/_/g, ' ')}
+                  </span>
+                </div>
+                {label && (
+                  <div className="text-right text-[11px] font-bold text-black mt-0.5">
+                    {label}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
           <div className="border-t border-dashed border-black pt-1.5 flex justify-between font-bold text-xs">
             <span>Balance Due:</span>
             {balanceDue <= 0 || statusUpper === 'PAID' ? (
@@ -605,39 +656,24 @@ export const A4SalesInvoice: React.FC<A4SalesInvoiceProps> = ({ data }) => {
         </div>
       </div>
 
-      {/* ── Footer Urdu Highlight Box & Business Note ── */}
-      <div className="text-center mt-3 pt-2 border-t border-dashed border-black">
-        <p className="font-bold text-xs text-black">Thank You For Your Business!</p>
+      {/* ── Footer Urdu Highlight Box & Business Note (Original Copy Only) ── */}
+      {!isDuplicate && (
+        <div className="text-center mt-3 pt-2 border-t border-dashed border-black">
+          <p className="font-bold text-xs text-black">Thank You For Your Business!</p>
 
-        {/* Highlighted Urdu Warning Box */}
-        <div className="border-2 border-black rounded-md py-1.5 px-3 my-2 text-center max-w-lg mx-auto box-border">
-          <p className="text-xs font-bold text-black leading-relaxed" dir="rtl" style={{ fontFamily: "'Segoe UI', Tahoma, Arial, sans-serif" }}>
-            نوٹ: مال نہ ملنے کی صورت میں 15 دن میں رابطہ کریں اس کے بعد کمپنی ذمہ دار نہیں ہوگی۔ شکریہ
+          {/* Highlighted Urdu Warning Box */}
+          <div className="border-2 border-black rounded-md py-1.5 px-3 my-2 text-center max-w-lg mx-auto box-border">
+            <p className="text-xs font-bold text-black leading-relaxed" dir="rtl" style={{ fontFamily: "'Segoe UI', Tahoma, Arial, sans-serif" }}>
+              نوٹ: مال نہ ملنے کی صورت میں 15 دن میں رابطہ کریں اس کے بعد کمپنی ذمہ دار نہیں ہوگی۔ شکریہ
+            </p>
+          </div>
+
+          {/* Software Manufacturer Credits */}
+          <p className="text-[10px] text-black font-semibold mt-1">
+            *software manufactured by PENTACORE SOLUTION | ph no 0335-3392443 / 0333-8200344*
           </p>
         </div>
-
-        {/* Software Manufacturer Credits */}
-        <p className="text-[10px] text-black font-semibold mt-1">
-          *software manufactured by PENTACORE SOLUTION | ph no 0335-3392443 / 0333-8200344*
-        </p>
-      </div>
-
-      {/* ── Signatures ── */}
-      <div className="pt-8 print:pt-6 pb-2 flex justify-between items-end px-6">
-        <div className="text-center">
-          <div className="w-52 border-b border-dashed border-black mb-1.5"></div>
-          <p className="text-xs font-semibold text-slate-800">
-            Labour Name
-          </p>
-        </div>
-
-        <div className="text-center">
-          <div className="w-56 border-b-2 border-black mb-1.5"></div>
-          <p className="text-xs font-black text-black uppercase tracking-wider">
-            AUTHORIZED STAMP
-          </p>
-        </div>
-      </div>
+      )}
     </div>
   );
 };

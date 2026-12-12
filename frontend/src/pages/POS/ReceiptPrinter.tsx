@@ -3,6 +3,8 @@ import { createPortal } from 'react-dom';
 import sabirLogoThermal from '../../assets/sabirlogo_thermal.png';
 import { getUrduProductName } from '../../utils/bilingual';
 import { getNextSequentialBillNumber } from '../../utils/printThermal';
+import { computeUnitTotals, getLineItemUnitLabel } from '../../utils/productUnit';
+import { formatCounterpartyLabel } from '../../utils/contraFormatters';
 
 interface ReceiptProps {
   invoice: any;
@@ -33,18 +35,16 @@ export const ReceiptPrinter = forwardRef<HTMLDivElement, ReceiptProps>(
     const slipCharges = Number(invoice.slip_charges ?? invoice.slipCharges ?? 0);
     const totalAmount = Number(invoice.total_amount || 0);
 
-    const totalWeight = items.reduce((sum, item) => {
-      const isItemReturn = item.isReturn || item.quantity < 0;
-      const unitMultiplier = (item.selected_unit?.toLowerCase() === 'bag' || item.selected_unit?.toLowerCase() === 'bora')
-        ? Number(item.bag_weight_kg || 25.0)
-        : (Number(item.actual_weight_per_unit) > 0 ? Number(item.actual_weight_per_unit) : 1.0);
-      const rawQty = Math.abs(Number(item.quantity) || 0);
-      const qtyKg = Number(item.net_kg_processed) !== 0 && !isNaN(Number(item.net_kg_processed))
-        ? Math.abs(Number(item.net_kg_processed))
-        : rawQty * unitMultiplier;
-      return isItemReturn ? sum - qtyKg : sum + qtyKg;
-    }, 0);
-    const formattedTotalWeight = Number(totalWeight.toFixed(2)).toString();
+    const {
+      formattedTotalWeight,
+      formattedTotalPieces,
+      hasKgItems,
+      hasPcsItems,
+    } = computeUnitTotals(items, {
+      convertBagsToKg: true,
+      kgPrecision: 2,
+      preserveReturnSign: true,
+    });
 
     const paymentMethod = String(invoice.payment_method || invoice.paymentMethod || 'CASH').toUpperCase();
     const isSplit = paymentMethod === 'SPLIT' || (Number(invoice.split_cash_amount) > 0 && Number(invoice.split_bank_amount) > 0);
@@ -52,7 +52,10 @@ export const ReceiptPrinter = forwardRef<HTMLDivElement, ReceiptProps>(
     const isCheque = !isSplit && paymentMethod === 'CHEQUE';
     const isDirectToSupplier = !isSplit && paymentMethod === 'DIRECT_TO_SUPPLIER';
     const bankNameStr = '';
-    const supplierNameStr = invoice.supplier_name ? ` (${invoice.supplier_name})` : '';
+    const supplierCounterpartyLabel = formatCounterpartyLabel(
+      invoice.counterparty_name || invoice.supplier_name,
+      invoice.counterparty_city ?? invoice.supplier_city
+    );
 
     const splitCash = Number(invoice.split_cash_amount ?? invoice.cash_tendered ?? 0);
     const splitBank = Number(invoice.split_bank_amount ?? 0);
@@ -221,7 +224,7 @@ export const ReceiptPrinter = forwardRef<HTMLDivElement, ReceiptProps>(
                     )}
                   </td>
                   <td className="py-1.5 text-center whitespace-nowrap font-bold text-[12px]">
-                    {displayQty}
+                    {displayQty} {getLineItemUnitLabel(item)}
                   </td>
                   <td className="py-1.5 text-right whitespace-nowrap font-bold text-[12px]">{Number(item.unit_price).toLocaleString()}</td>
                   <td className="py-1.5 text-right font-extrabold whitespace-nowrap text-[12px]">{lineTotal.toLocaleString()}</td>
@@ -230,12 +233,22 @@ export const ReceiptPrinter = forwardRef<HTMLDivElement, ReceiptProps>(
             })}
           </tbody>
           <tfoot>
-            <tr className="border-t border-dashed border-black font-bold text-[11px]">
-              <td className="py-1 text-left">Total Weight:</td>
-              <td className="py-1 text-center whitespace-nowrap">{formattedTotalWeight} KG</td>
-              <td></td>
-              <td></td>
-            </tr>
+            {(hasKgItems || !hasPcsItems) && (
+              <tr className="border-t border-dashed border-black font-bold text-[11px]">
+                <td className="py-1 text-left">Total Weight:</td>
+                <td className="py-1 text-center whitespace-nowrap">{formattedTotalWeight} KG</td>
+                <td></td>
+                <td></td>
+              </tr>
+            )}
+            {hasPcsItems && (
+              <tr className={`${hasKgItems ? '' : 'border-t border-dashed border-black '}font-bold text-[11px]`}>
+                <td className="py-1 text-left">Total Pieces:</td>
+                <td className="py-1 text-center whitespace-nowrap">{formattedTotalPieces} PCS</td>
+                <td></td>
+                <td></td>
+              </tr>
+            )}
           </tfoot>
         </table>
 
@@ -310,9 +323,16 @@ export const ReceiptPrinter = forwardRef<HTMLDivElement, ReceiptProps>(
                       <span>Rs. {paidAmount.toLocaleString()}</span>
                     </div>
                   ) : isDirectToSupplier ? (
-                    <div className="flex justify-between font-semibold">
-                      <span>Direct to Supplier{supplierNameStr} / سپلائر ادائیگی:</span>
-                      <span>Rs. {paidAmount.toLocaleString()}</span>
+                    <div>
+                      <div className="flex justify-between font-semibold">
+                        <span>DIRECT TO SUPPLIER / سپلائر ادائیگی:</span>
+                        <span>Rs. {paidAmount.toLocaleString()}</span>
+                      </div>
+                      {supplierCounterpartyLabel && (
+                        <div className="text-[11px] font-bold text-black mt-0.5">
+                          {supplierCounterpartyLabel}
+                        </div>
+                      )}
                     </div>
                   ) : (
                     <div className="flex justify-between font-semibold">

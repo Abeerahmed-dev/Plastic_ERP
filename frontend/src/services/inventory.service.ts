@@ -6,6 +6,7 @@ export interface LowStockVariant {
   name: string;
   code: string;
   size: string;
+  base_unit?: 'KG' | 'PCS';
   total_stock_kg: number;
   low_stock_threshold: number;
   deficit_kg: number;

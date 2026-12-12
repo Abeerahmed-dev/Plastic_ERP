@@ -759,7 +759,7 @@ export default function InventoryValuationPage() {
                       onClick={() => toggleSort('current_stock_kg')}
                       className="flex items-center gap-1.5 ml-auto hover:text-slate-900 hover:dark:text-white cursor-pointer font-bold uppercase tracking-wider text-[11px]"
                     >
-                      <span>Stock on Hand (KG)</span>
+                      <span>Stock on Hand</span>
                       <ArrowUpDown className="h-3 w-3" />
                     </button>
                   </th>
@@ -771,7 +771,7 @@ export default function InventoryValuationPage() {
                   )}
 
                   <th className="py-3.5 px-4 text-right uppercase tracking-wider text-[11px] font-bold">
-                    Avg. Cost / KG
+                    Avg. Cost / Unit
                   </th>
 
                   <th className="py-3.5 px-4 sm:px-6 text-right">
@@ -870,29 +870,37 @@ export default function InventoryValuationPage() {
                           </span>
                         </td>
 
-                        {/* Group Aggregated Stock on Hand (KG) */}
-                        <td className="py-3.5 px-4 text-right font-mono text-xs sm:text-sm tabular-nums font-bold">
-                          {group.totalGroupStock.toLocaleString(undefined, {
-                            minimumFractionDigits: 2,
-                            maximumFractionDigits: 2,
-                          })}{' '}
-                          KG
-                        </td>
+                        {/* Group Aggregated Stock on Hand */}
+                        {(() => {
+                          const groupUnits = new Set(group.variants.map((v) => (v.base_unit || 'KG').toUpperCase() === 'PCS' ? 'PCS' : 'KG'));
+                          const groupUnitLabel = groupUnits.size === 1 ? Array.from(groupUnits)[0] : 'Units';
+                          return (
+                            <>
+                              <td className="py-3.5 px-4 text-right font-mono text-xs sm:text-sm tabular-nums font-bold">
+                                {group.totalGroupStock.toLocaleString(undefined, {
+                                  minimumFractionDigits: groupUnitLabel === 'PCS' ? 0 : 2,
+                                  maximumFractionDigits: groupUnitLabel === 'PCS' ? 0 : 2,
+                                })}{' '}
+                                {groupUnitLabel}
+                              </td>
 
-                        {/* Group Threshold (Accountant Only) */}
-                        {isAccountant && (
-                          <td className="py-3.5 px-4 text-right font-mono text-xs sm:text-sm tabular-nums">
-                            {variantCount > 1 ? (
-                              <span className="text-slate-400 dark:text-slate-500 text-xs">
-                                {group.totalThreshold > 0 ? `${group.totalThreshold.toLocaleString(undefined, { minimumFractionDigits: 1 })} KG (Total)` : 'Not set'}
-                              </span>
-                            ) : (
-                              <span className={group.variants[0]?.low_stock_threshold ? 'font-semibold' : 'text-slate-400 italic'}>
-                                {group.variants[0]?.low_stock_threshold ? `${Number(group.variants[0].low_stock_threshold).toLocaleString(undefined, { minimumFractionDigits: 1 })} KG` : 'Not set'}
-                              </span>
-                            )}
-                          </td>
-                        )}
+                              {/* Group Threshold (Accountant Only) */}
+                              {isAccountant && (
+                                <td className="py-3.5 px-4 text-right font-mono text-xs sm:text-sm tabular-nums">
+                                  {variantCount > 1 ? (
+                                    <span className="text-slate-400 dark:text-slate-500 text-xs">
+                                      {group.totalThreshold > 0 ? `${group.totalThreshold.toLocaleString(undefined, { minimumFractionDigits: groupUnitLabel === 'PCS' ? 0 : 1 })} ${groupUnitLabel} (Total)` : 'Not set'}
+                                    </span>
+                                  ) : (
+                                    <span className={group.variants[0]?.low_stock_threshold ? 'font-semibold' : 'text-slate-400 italic'}>
+                                      {group.variants[0]?.low_stock_threshold ? `${Number(group.variants[0].low_stock_threshold).toLocaleString(undefined, { minimumFractionDigits: groupUnitLabel === 'PCS' ? 0 : 1 })} ${groupUnitLabel}` : 'Not set'}
+                                    </span>
+                                  )}
+                                </td>
+                              )}
+                            </>
+                          );
+                        })()}
 
                         {/* Master WAC Column: Display "Multiple" or single WAC */}
                         <td
@@ -982,18 +990,25 @@ export default function InventoryValuationPage() {
 
                               {/* Variant Stock on Hand */}
                               <td className="py-3 px-4 text-right font-mono text-xs sm:text-sm tabular-nums font-semibold text-slate-800 dark:text-white">
-                                <div>
-                                  {stockKg.toLocaleString(undefined, {
-                                    minimumFractionDigits: 2,
-                                    maximumFractionDigits: 2,
-                                  })}{' '}
-                                  KG
-                                </div>
-                                {isAccountant && variantThreshold > 0 && stockKg <= variantThreshold && (
-                                  <div className="text-[11px] font-semibold text-amber-600 dark:text-amber-400 font-sans">
-                                    Deficit: {Math.max(0, Math.round((variantThreshold - stockKg) * 10) / 10)} KG
-                                  </div>
-                                )}
+                                {(() => {
+                                  const vUnit = (product.base_unit || 'KG').toUpperCase() === 'PCS' ? 'PCS' : 'KG';
+                                  return (
+                                    <>
+                                      <div>
+                                        {stockKg.toLocaleString(undefined, {
+                                          minimumFractionDigits: vUnit === 'PCS' ? 0 : 2,
+                                          maximumFractionDigits: vUnit === 'PCS' ? 0 : 2,
+                                        })}{' '}
+                                        {vUnit}
+                                      </div>
+                                      {isAccountant && variantThreshold > 0 && stockKg <= variantThreshold && (
+                                        <div className="text-[11px] font-semibold text-amber-600 dark:text-amber-400 font-sans">
+                                          Deficit: {Math.max(0, Math.round((variantThreshold - stockKg) * 10) / 10)} {vUnit}
+                                        </div>
+                                      )}
+                                    </>
+                                  );
+                                })()}
                               </td>
 
                               {/* Variant Min. Stock Alert (Accountant Only) */}
@@ -1009,8 +1024,8 @@ export default function InventoryValuationPage() {
                                     >
                                       {variantThreshold > 0
                                         ? `${variantThreshold.toLocaleString(undefined, {
-                                            minimumFractionDigits: 1,
-                                          })} KG`
+                                            minimumFractionDigits: (product.base_unit || 'KG').toUpperCase() === 'PCS' ? 0 : 1,
+                                          })} ${(product.base_unit || 'KG').toUpperCase() === 'PCS' ? 'PCS' : 'KG'}`
                                         : 'Not set'}
                                     </span>
                                     <button

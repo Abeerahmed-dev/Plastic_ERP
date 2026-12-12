@@ -227,6 +227,7 @@ export default function CustomerDetailPage() {
           customerCode={customer.code}
           customerCity={customer.city}
           customerPhone={customer.phone}
+          ledgerNote={customer.ledgerNote ?? customer.ledger_note ?? null}
         />
       </main>
 

@@ -22,6 +22,7 @@ import { exchangesService } from '../../services/exchanges.service';
 import { SearchableCombobox, ComboboxOption } from '../../components/SearchableCombobox';
 import { Product } from '../../types/product.types';
 import { toast, extractApiErrorMessage } from '../../utils/toast';
+import { getProductUnit, isWholeNumberQty } from '../../utils/productUnit';
 
 const formatNumber = (val: number | undefined | null) => {
   if (val === undefined || val === null || isNaN(val)) return '0.00';
@@ -112,6 +113,8 @@ export default function ExchangePage() {
 
   const givenProduct = givenProductId ? productsMap.get(givenProductId) : undefined;
   const receivedProduct = receivedProductId ? productsMap.get(receivedProductId) : undefined;
+  const givenUnit = getProductUnit(givenProduct);
+  const receivedUnit = getProductUnit(receivedProduct);
 
   const givenStock = givenProduct ? Number(givenProduct.total_stock_kg ?? givenProduct.current_stock ?? 0) : 0;
   const receivedStock = receivedProduct
@@ -138,11 +141,12 @@ export default function ExchangePage() {
   const productOptions: ComboboxOption[] = useMemo(() => {
     return products.map((p) => {
       const stock = Number(p.total_stock_kg ?? p.current_stock ?? 0);
+      const unitLabel = getProductUnit(p);
       return {
         value: p.id,
         label: `${p.name} (${p.size || 'Standard'})`,
         subLabel: `Code: ${p.code} | Category: ${p.category_name || p.category || 'General'}`,
-        badge: `Stock: ${formatNumber(stock)} KG`,
+        badge: `Stock: ${formatNumber(stock)} ${unitLabel}`,
       };
     });
   }, [products]);
@@ -188,7 +192,7 @@ export default function ExchangePage() {
         return;
       }
       if (isInsufficientStock) {
-        toast.error(`Insufficient stock for ${givenProduct?.name}. Available: ${formatNumber(givenStock)} KG.`);
+        toast.error(`Insufficient stock for ${givenProduct?.name}. Available: ${formatNumber(givenStock)} ${givenUnit}.`);
         return;
       }
       if (numGivenQty <= 0 || numReceivedQty <= 0) {
@@ -196,6 +200,14 @@ export default function ExchangePage() {
         return;
       }
       toast.error('Please complete all required fields.');
+      return;
+    }
+    if (givenUnit === 'PCS' && !isWholeNumberQty(numGivenQty)) {
+      toast.error(`"${givenProduct?.name}" is sold in Pieces (PCS). Quantity must be a whole number.`);
+      return;
+    }
+    if (receivedUnit === 'PCS' && !isWholeNumberQty(numReceivedQty)) {
+      toast.error(`"${receivedProduct?.name}" is sold in Pieces (PCS). Quantity must be a whole number.`);
       return;
     }
     setIsConfirmModalOpen(true);
@@ -331,7 +343,7 @@ export default function ExchangePage() {
                       Current Available Stock
                     </span>
                     <p className="text-lg font-black text-slate-900 dark:text-white leading-tight">
-                      {formatNumber(givenStock)} <span className="text-xs font-medium text-slate-500">KG</span>
+                      {formatNumber(givenStock)} <span className="text-xs font-medium text-slate-500">{givenUnit}</span>
                     </p>
                   </div>
                   {numGivenQty > 0 && (
@@ -345,7 +357,7 @@ export default function ExchangePage() {
                         }`}
                       >
                         {formatNumber(projectedGivenStock)}{' '}
-                        <span className="text-xs font-medium text-slate-500">KG</span>
+                        <span className="text-xs font-medium text-slate-500">{givenUnit}</span>
                       </p>
                     </div>
                   )}
@@ -359,14 +371,14 @@ export default function ExchangePage() {
               {/* Quantity Given Input */}
               <div>
                 <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider mb-1.5">
-                  Quantity Given (KG) <span className="text-rose-500">*</span>
+                  Quantity Given ({givenUnit}) <span className="text-rose-500">*</span>
                 </label>
                 <div className="relative rounded-xl shadow-xs">
                   <input
                     type="number"
-                    step="0.0001"
+                    step={givenUnit === 'PCS' ? '1' : '0.0001'}
                     min="0"
-                    placeholder="0.00"
+                    placeholder={givenUnit === 'PCS' ? '0' : '0.00'}
                     value={givenQuantity}
                     onChange={(e) => setGivenQuantity(e.target.value)}
                     className={`block w-full rounded-xl border-0 py-2.5 pl-3.5 pr-14 text-slate-900 dark:text-white font-bold bg-white dark:bg-[#121520] ring-1 ring-inset ${
@@ -377,7 +389,7 @@ export default function ExchangePage() {
                   />
                   <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center pr-3.5">
                     <span className="text-xs font-bold text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded">
-                      KG
+                      {givenUnit}
                     </span>
                   </div>
                 </div>
@@ -385,8 +397,8 @@ export default function ExchangePage() {
                 {isInsufficientStock && (
                   <p className="mt-1.5 text-xs text-rose-600 flex items-center gap-1 font-semibold">
                     <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-                    Exceeds available stock of {formatNumber(givenStock)} KG (deficit of{' '}
-                    {formatNumber(numGivenQty - givenStock)} KG).
+                    Exceeds available stock of {formatNumber(givenStock)} {givenUnit} (deficit of{' '}
+                    {formatNumber(numGivenQty - givenStock)} {givenUnit}).
                   </p>
                 )}
               </div>
@@ -428,7 +440,7 @@ export default function ExchangePage() {
                       Current Available Stock
                     </span>
                     <p className="text-lg font-black text-slate-900 dark:text-white leading-tight">
-                      {formatNumber(receivedStock)} <span className="text-xs font-medium text-slate-500">KG</span>
+                      {formatNumber(receivedStock)} <span className="text-xs font-medium text-slate-500">{receivedUnit}</span>
                     </p>
                   </div>
                   {numReceivedQty > 0 && (
@@ -438,7 +450,7 @@ export default function ExchangePage() {
                       </span>
                       <p className="text-lg font-black text-emerald-700 dark:text-emerald-400 leading-tight">
                         {formatNumber(projectedReceivedStock)}{' '}
-                        <span className="text-xs font-medium text-slate-500">KG</span>
+                        <span className="text-xs font-medium text-slate-500">{receivedUnit}</span>
                       </p>
                     </div>
                   )}
@@ -452,21 +464,21 @@ export default function ExchangePage() {
               {/* Quantity Received Input */}
               <div>
                 <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider mb-1.5">
-                  Quantity Received (KG) <span className="text-emerald-500">*</span>
+                  Quantity Received ({receivedUnit}) <span className="text-emerald-500">*</span>
                 </label>
                 <div className="relative rounded-xl shadow-xs">
                   <input
                     type="number"
-                    step="0.0001"
+                    step={receivedUnit === 'PCS' ? '1' : '0.0001'}
                     min="0"
-                    placeholder="0.00"
+                    placeholder={receivedUnit === 'PCS' ? '0' : '0.00'}
                     value={receivedQuantity}
                     onChange={(e) => setReceivedQuantity(e.target.value)}
                     className="block w-full rounded-xl border-0 py-2.5 pl-3.5 pr-14 text-slate-900 dark:text-white font-bold bg-white dark:bg-[#121520] ring-1 ring-inset ring-slate-300 dark:ring-slate-700 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:ring-2 focus:ring-emerald-500 sm:text-base transition-all"
                   />
                   <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center pr-3.5">
                     <span className="text-xs font-bold text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded">
-                      KG
+                      {receivedUnit}
                     </span>
                   </div>
                 </div>
@@ -571,7 +583,7 @@ export default function ExchangePage() {
                     <TrendingDown className="h-4 w-4" /> Product Given Out
                   </span>
                   <span className="text-xs font-extrabold text-rose-700 bg-rose-100 px-2 py-0.5 rounded-full">
-                    - {formatNumber(numGivenQty)} KG
+                    - {formatNumber(numGivenQty)} {givenUnit}
                   </span>
                 </div>
                 <div className="text-sm font-bold text-slate-900">{givenProduct?.name}</div>
@@ -580,10 +592,10 @@ export default function ExchangePage() {
                   <span>Size: {givenProduct?.size || 'Standard'}</span>
                 </div>
                 <div className="pt-2 border-t border-rose-200/60 flex items-center justify-between text-xs font-semibold text-slate-600">
-                  <span>Stock Before: {formatNumber(givenStock)} KG</span>
+                  <span>Stock Before: {formatNumber(givenStock)} {givenUnit}</span>
                   <ArrowRight className="h-3.5 w-3.5 text-rose-400" />
                   <span className="font-bold text-slate-900">
-                    Stock After: {formatNumber(projectedGivenStock)} KG
+                    Stock After: {formatNumber(projectedGivenStock)} {givenUnit}
                   </span>
                 </div>
               </div>
@@ -595,7 +607,7 @@ export default function ExchangePage() {
                     <TrendingUp className="h-4 w-4" /> Product Received In
                   </span>
                   <span className="text-xs font-extrabold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full">
-                    + {formatNumber(numReceivedQty)} KG
+                    + {formatNumber(numReceivedQty)} {receivedUnit}
                   </span>
                 </div>
                 <div className="text-sm font-bold text-slate-900">{receivedProduct?.name}</div>
@@ -604,10 +616,10 @@ export default function ExchangePage() {
                   <span>Size: {receivedProduct?.size || 'Standard'}</span>
                 </div>
                 <div className="pt-2 border-t border-emerald-200/60 flex items-center justify-between text-xs font-semibold text-slate-600">
-                  <span>Stock Before: {formatNumber(receivedStock)} KG</span>
+                  <span>Stock Before: {formatNumber(receivedStock)} {receivedUnit}</span>
                   <ArrowRight className="h-3.5 w-3.5 text-emerald-500" />
                   <span className="font-bold text-slate-900">
-                    Stock After: {formatNumber(projectedReceivedStock)} KG
+                    Stock After: {formatNumber(projectedReceivedStock)} {receivedUnit}
                   </span>
                 </div>
               </div>

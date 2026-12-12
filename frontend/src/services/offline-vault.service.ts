@@ -3,6 +3,8 @@ import { invalidateAllDomains } from '../utils/querySync';
 import { queryClient } from '../utils/queryClient';
 import { erpSyncBus } from '../utils/erpSyncBus';
 import { generateUuidV4, getLocalDateString } from '../utils/networkError';
+import type { OfflineLedgerActionRecord } from '../utils/ledgerReconciliation';
+import { offlineMasterCache } from './offline-master-cache.service';
 
 export const OFFLINE_VAULT_CHANGED_EVENT = 'erp-offline-vault-changed';
 
@@ -28,6 +30,10 @@ export interface OfflineInvoiceRecord {
   total_amount?: number;
   bank_account_id?: string;
   supplier_id?: string | null;
+  supplier_name?: string | null;
+  supplier_city?: string | null;
+  counterparty_name?: string | null;
+  counterparty_city?: string | null;
   split_cash_amount?: number;
   split_bank_amount?: number;
   created_by_name?: string;
@@ -36,8 +42,9 @@ export interface OfflineInvoiceRecord {
 }
 
 const DB_NAME = 'sabir_erp_offline_vault';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_NAME = 'offline_invoices';
+const LEDGER_ACTIONS_STORE = 'offline_ledger_actions';
 
 class OfflineVaultService {
   private dbPromise: Promise<IDBDatabase> | null = null;
@@ -66,6 +73,9 @@ class OfflineVaultService {
         const db = (event.target as IDBOpenDBRequest).result;
         if (!db.objectStoreNames.contains(STORE_NAME)) {
           db.createObjectStore(STORE_NAME, { keyPath: 'id' });
+        }
+        if (!db.objectStoreNames.contains(LEDGER_ACTIONS_STORE)) {
+          db.createObjectStore(LEDGER_ACTIONS_STORE, { keyPath: 'id' });
         }
       };
 
@@ -123,6 +133,10 @@ class OfflineVaultService {
       total_amount: orderData.total_amount,
       bank_account_id: orderData.bank_account_id,
       supplier_id: orderData.supplier_id ?? orderData.payload?.supplier_id ?? null,
+      supplier_name: orderData.supplier_name ?? orderData.printable_preview?.supplier_name ?? null,
+      supplier_city: orderData.supplier_city ?? orderData.printable_preview?.supplier_city ?? null,
+      counterparty_name: orderData.counterparty_name ?? orderData.supplier_name ?? orderData.printable_preview?.counterparty_name ?? null,
+      counterparty_city: orderData.counterparty_city ?? orderData.supplier_city ?? orderData.printable_preview?.counterparty_city ?? null,
       split_cash_amount: orderData.split_cash_amount,
       split_bank_amount: orderData.split_bank_amount,
       created_by_name: orderData.created_by_name,
@@ -160,6 +174,10 @@ class OfflineVaultService {
       subtotal: printablePreview?.subtotal,
       total_amount: printablePreview?.total_amount,
       supplier_id: invoicePayload.supplier_id ?? null,
+      supplier_name: printablePreview?.supplier_name ?? invoicePayload.supplier_name ?? null,
+      supplier_city: printablePreview?.supplier_city ?? invoicePayload.supplier_city ?? null,
+      counterparty_name: printablePreview?.counterparty_name ?? printablePreview?.supplier_name ?? invoicePayload.supplier_name ?? null,
+      counterparty_city: printablePreview?.counterparty_city ?? printablePreview?.supplier_city ?? invoicePayload.supplier_city ?? null,
       created_by_name: printablePreview?.created_by_name,
       status: 'PENDING',
     };
@@ -183,12 +201,162 @@ class OfflineVaultService {
   }
 
   /**
-   * Count pending offline invoices
+   * Queue an offline Purchase Bill or Payment Edit/Delete mutation into IndexedDB
+   */
+  public async queueLedgerAction(
+    action: Omit<OfflineLedgerActionRecord, 'id' | 'timestamp' | 'status'>
+  ): Promise<OfflineLedgerActionRecord> {
+    const db = await this.getDB();
+    const record: OfflineLedgerActionRecord = {
+      ...action,
+      id: generateUuidV4(),
+      timestamp: Date.now(),
+      status: 'PENDING',
+    };
+
+    if (action.meta?.stock_deltas && action.meta.stock_deltas.length > 0) {
+      await offlineMasterCache.adjustCachedProductStockSigned(action.meta.stock_deltas);
+    }
+
+    const isLedgerNoteAction =
+      action.action_type === 'UPDATE_CUSTOMER_LEDGER_NOTE' ||
+      action.action_type === 'UPDATE_SUPPLIER_LEDGER_NOTE';
+
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(LEDGER_ACTIONS_STORE, 'readwrite');
+      const store = tx.objectStore(LEDGER_ACTIONS_STORE);
+      if (isLedgerNoteAction) {
+        const allReq = store.getAll();
+        allReq.onsuccess = () => {
+          const existing: OfflineLedgerActionRecord[] = allReq.result || [];
+          for (const prev of existing) {
+            if (prev.action_type === action.action_type && prev.target_id === action.target_id) {
+              store.delete(prev.id);
+            }
+          }
+          store.put(record);
+        };
+      } else {
+        store.put(record);
+      }
+      tx.oncomplete = () => {
+        this.notifyChanged();
+        resolve(record);
+      };
+      tx.onerror = () => reject(tx.error);
+    });
+  }
+
+  public async getLedgerActions(): Promise<OfflineLedgerActionRecord[]> {
+    try {
+      const db = await this.getDB();
+      return await new Promise((resolve, reject) => {
+        const tx = db.transaction(LEDGER_ACTIONS_STORE, 'readonly');
+        const store = tx.objectStore(LEDGER_ACTIONS_STORE);
+        const req = store.getAll();
+        req.onsuccess = () => resolve(req.result || []);
+        req.onerror = () => reject(req.error);
+      });
+    } catch {
+      return [];
+    }
+  }
+
+  public async removeLedgerActions(ids: string[]): Promise<void> {
+    if (!ids || ids.length === 0) return;
+    const db = await this.getDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(LEDGER_ACTIONS_STORE, 'readwrite');
+      const store = tx.objectStore(LEDGER_ACTIONS_STORE);
+      for (const id of ids) {
+        store.delete(id);
+      }
+      tx.oncomplete = () => {
+        this.notifyChanged();
+        resolve();
+      };
+      tx.onerror = () => reject(tx.error);
+    });
+  }
+
+  /**
+   * Replays queued Purchase Bill & Payment Edit/Delete actions chronologically when online
+   */
+  public async syncOfflineLedgerActions(): Promise<{ synced: number; failed: number }> {
+    const actions = await this.getLedgerActions();
+    if (actions.length === 0) return { synced: 0, failed: 0 };
+
+    const ordered = [...actions].sort((a, b) => Number(a.timestamp || 0) - Number(b.timestamp || 0));
+    const succeededIds: string[] = [];
+    let failed = 0;
+
+    for (const act of ordered) {
+      try {
+        if (act.action_type === 'UPDATE_PURCHASE_INVOICE') {
+          await api.put(`/purchases/${act.target_id}`, act.payload);
+        } else if (act.action_type === 'DELETE_PURCHASE_INVOICE') {
+          await api.delete(`/purchases/${act.target_id}`, { data: { voidReason: act.payload?.voidReason || '' } });
+        } else if (act.action_type === 'UPDATE_SUPPLIER_PAYMENT') {
+          await api.put(`/supplier-payments/${act.target_id}`, act.payload);
+        } else if (act.action_type === 'DELETE_SUPPLIER_PAYMENT') {
+          await api.delete(`/supplier-payments/${act.target_id}`);
+        } else if (act.action_type === 'UPDATE_CUSTOMER_PAYMENT') {
+          await api.put(`/payments/${act.target_id}`, act.payload);
+        } else if (act.action_type === 'DELETE_CUSTOMER_PAYMENT') {
+          await api.delete(`/payments/${act.target_id}`);
+        } else if (act.action_type === 'UPDATE_CUSTOMER_LEDGER_NOTE') {
+          await api.patch(`/customers/${act.target_id}/ledger-note`, act.payload);
+        } else if (act.action_type === 'UPDATE_SUPPLIER_LEDGER_NOTE') {
+          await api.patch(`/suppliers/${act.target_id}/ledger-note`, act.payload);
+        } else if (act.action_type === 'ADD_PARTY_NOTE') {
+          const base = act.entity_type === 'customer' ? '/customers' : '/suppliers';
+          await api.post(`${base}/${act.entity_id}/notes`, act.payload);
+        } else if (act.action_type === 'UPDATE_PARTY_NOTE') {
+          const base = act.entity_type === 'customer' ? '/customers' : '/suppliers';
+          await api.patch(`${base}/${act.entity_id}/notes/${act.target_id}`, act.payload);
+        } else if (act.action_type === 'DELETE_PARTY_NOTE') {
+          const base = act.entity_type === 'customer' ? '/customers' : '/suppliers';
+          await api.delete(`${base}/${act.entity_id}/notes/${act.target_id}`);
+        } else if (act.action_type === 'UPDATE_INVOICE_NOTE') {
+          const base = act.entity_type === 'customer' ? '/customers' : '/suppliers';
+          await api.patch(`${base}/${act.entity_id}/invoice-notes/${act.target_id}`, act.payload);
+        }
+        succeededIds.push(act.id);
+      } catch (err: any) {
+        failed += 1;
+        const db = await this.getDB();
+        await new Promise<void>((resolve) => {
+          const tx = db.transaction(LEDGER_ACTIONS_STORE, 'readwrite');
+          tx.objectStore(LEDGER_ACTIONS_STORE).put({
+            ...act,
+            status: 'FAILED',
+            sync_error: err?.response?.data?.error || err?.message || 'Sync failed',
+          });
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => resolve();
+        });
+      }
+    }
+
+    if (succeededIds.length > 0) {
+      await this.removeLedgerActions(succeededIds);
+      await invalidateAllDomains();
+      erpSyncBus.emit('offline-sync');
+    }
+
+    return { synced: succeededIds.length, failed };
+  }
+
+  /**
+   * Count pending offline invoices + pending ledger actions
    */
   public async getPendingCount(): Promise<number> {
     try {
-      const records = await this.getOfflineInvoices();
-      return records.filter((r) => r.status !== 'SYNCED').length;
+      const [records, ledgerActions] = await Promise.all([
+        this.getOfflineInvoices(),
+        this.getLedgerActions(),
+      ]);
+      return records.filter((r) => r.status !== 'SYNCED').length + ledgerActions.length;
     } catch {
       return 0;
     }

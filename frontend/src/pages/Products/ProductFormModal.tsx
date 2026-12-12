@@ -7,6 +7,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Product } from '../../types/product.types';
 import { categoriesService, Category } from '../../services/categories.service';
 import { productsService } from '../../services/products.service';
+import { getProductUnit, isWholeNumberQty } from '../../utils/productUnit';
 
 const productSchema = z.object({
   code: z.string().optional(),
@@ -15,6 +16,7 @@ const productSchema = z.object({
   size: z.string({ required_error: 'Size/Variant is compulsory' })
     .trim()
     .min(1, 'Size/Variant is compulsory'),
+  base_unit: z.enum(['KG', 'PCS']).default('KG'),
   low_stock_threshold: z.coerce.number().min(0, 'Must be at least 0').default(0),
   description: z.string().optional(),
   category_id: z.string().min(1, 'Category is required'),
@@ -24,6 +26,14 @@ const productSchema = z.object({
   opening_stock: z.coerce.number().min(0, 'Must be at least 0').optional().default(0),
   is_active: z.boolean().optional(),
   notes: z.string().optional(),
+}).superRefine((data, ctx) => {
+  if (data.base_unit === 'PCS' && data.opening_stock && !isWholeNumberQty(Number(data.opening_stock))) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['opening_stock'],
+      message: 'Opening stock must be a whole number for PCS products',
+    });
+  }
 });
 
 type ProductFormData = z.infer<typeof productSchema>;
@@ -78,6 +88,7 @@ export const ProductFormModal = ({
       name: '',
       name_urdu: '',
       size: '',
+      base_unit: 'KG',
       low_stock_threshold: 0,
       description: '',
       category_id: '',
@@ -92,6 +103,8 @@ export const ProductFormModal = ({
 
   const selectedCategoryId = watch('category_id');
   const selectedCategory = categories.find((c) => c.id === selectedCategoryId);
+  const selectedBaseUnit = watch('base_unit') || 'KG';
+  const isPcsProduct = selectedBaseUnit === 'PCS';
   const openingStockValue = watch('opening_stock');
   const isZeroStock = Number(openingStockValue || 0) <= 0;
 
@@ -106,6 +119,7 @@ export const ProductFormModal = ({
           name: prod.name,
           name_urdu: prod.name_urdu || '',
           size: prod.size || '',
+          base_unit: getProductUnit(prod),
           low_stock_threshold: Number((prod as any).low_stock_threshold || 0),
           description: prod.description || '',
           category_id: prod.category_id,
@@ -122,6 +136,7 @@ export const ProductFormModal = ({
           name: '',
           name_urdu: '',
           size: '',
+          base_unit: 'KG',
           low_stock_threshold: 0,
           description: '',
           category_id: categories.length > 0 ? categories[0].id : '',
@@ -221,12 +236,12 @@ export const ProductFormModal = ({
 
               <div>
                 <label className="mb-1.5 block text-sm font-medium text-slate-700">
-                  Low Stock Alert Threshold (KG)
+                  Low Stock Alert Threshold ({selectedBaseUnit})
                   <span className="text-slate-400 font-normal text-xs ml-1">(Warning limit)</span>
                 </label>
                 <input
                   type="number"
-                  step="any"
+                  step={isPcsProduct ? '1' : 'any'}
                   min="0"
                   {...register('low_stock_threshold')}
                   autoComplete="off"
@@ -248,12 +263,12 @@ export const ProductFormModal = ({
                   <option value="">Select Category...</option>
                   {categories.map((c) => (
                     <option key={c.id} value={c.id}>
-                      {c.name} ({Number(c.bag_weight_kg).toFixed(2)} KG / Bag)
+                      {c.name}{isPcsProduct ? '' : ` (${Number(c.bag_weight_kg).toFixed(2)} KG / Bag)`}
                     </option>
                   ))}
                 </select>
                 {errors.category_id && <p className="mt-1 text-xs text-red-600">{errors.category_id.message}</p>}
-                {selectedCategory && (
+                {selectedCategory && !isPcsProduct && (
                   <p className="mt-2 text-xs font-semibold text-blue-700 bg-blue-50 p-2.5 rounded-xl border border-blue-100 flex items-center gap-2">
                     <Info className="h-4 w-4 shrink-0 text-blue-500" />
                     Conversion weight inherited from category ({Number(selectedCategory.bag_weight_kg).toFixed(2)} KG/Bag)
@@ -263,17 +278,25 @@ export const ProductFormModal = ({
 
               <div>
                 <label className="mb-1.5 block text-sm font-medium text-slate-700">
-                  Base Unit of Measure
+                  Selling &amp; Stock Unit <span className="text-red-500">*</span>
                 </label>
-                <input
-                  type="text"
-                  value="Kilograms (KG)"
-                  disabled
-                  readOnly
-                  autoComplete="off"
-                  className="block w-full rounded-xl border border-slate-200 bg-slate-100 px-4 py-2.5 text-sm font-semibold text-slate-600 cursor-not-allowed"
-                />
-                <p className="mt-1 text-xs text-slate-400">Standard system-wide unit for all inventory & WAC calculations.</p>
+                <select
+                  {...register('base_unit')}
+                  disabled={Boolean(initialData && hasTransactions)}
+                  className={
+                    initialData && hasTransactions
+                      ? 'block w-full rounded-xl border border-slate-200 bg-slate-100 px-4 py-2.5 text-sm font-semibold text-slate-600 cursor-not-allowed'
+                      : inputCls(!!errors.base_unit)
+                  }
+                >
+                  <option value="KG">Kilograms (KG)</option>
+                  <option value="PCS">Pieces (PCS)</option>
+                </select>
+                <p className="mt-1 text-xs text-slate-400">
+                  {initialData && hasTransactions
+                    ? 'Unit is locked because transactions exist for this product.'
+                    : 'Fixed unit used for inventory, POS, sales & purchase invoices.'}
+                </p>
               </div>
             </div>
 
@@ -304,12 +327,12 @@ export const ProductFormModal = ({
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
                   <label className="mb-1.5 block text-xs font-bold text-slate-700">
-                    Opening Stock (KG)
+                    Opening Stock ({selectedBaseUnit})
                   </label>
                   <input
                     {...register('opening_stock')}
                     type="number"
-                    step="0.01"
+                    step={isPcsProduct ? '1' : '0.01'}
                     min="0"
                     autoComplete="off"
                     placeholder="0"
@@ -322,7 +345,7 @@ export const ProductFormModal = ({
 
                 <div>
                   <label className="mb-1.5 block text-xs font-bold text-slate-700">
-                    Historical WAC / Price per KG (Rs)
+                    Historical WAC / Price per {selectedBaseUnit} (Rs)
                   </label>
                   <input
                     {...register('historical_wac')}
@@ -341,7 +364,7 @@ export const ProductFormModal = ({
                   {isZeroStock ? (
                     <p className="mt-1 text-[11px] text-slate-400">Disabled when Opening Stock is 0.</p>
                   ) : (
-                    <p className="mt-1 text-[11px] text-blue-600 font-medium">Used as initial FIFO buy price per KG.</p>
+                    <p className="mt-1 text-[11px] text-blue-600 font-medium">Used as initial FIFO buy price per {selectedBaseUnit}.</p>
                   )}
                 </div>
               </div>

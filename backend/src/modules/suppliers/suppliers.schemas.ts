@@ -22,6 +22,13 @@ export const createSupplierSchema = z.object({
   opening_balance: z.coerce.number().min(0).optional(),
   opening_advance: z.coerce.number().min(0).default(0),
   notes: z.string().optional().nullable(),
+  ledger_note: z.string().optional().nullable(),
+  ledgerNote: z.string().optional().nullable(),
+});
+
+export const supplierLedgerNoteSchema = z.object({
+  ledger_note: z.string().optional().nullable(),
+  ledgerNote: z.string().optional().nullable(),
 });
 
 export const updateSupplierSchema = createSupplierSchema
@@ -49,4 +56,5 @@ export const supplierQuerySchema = z.object({
 
 export type CreateSupplierInput = z.infer<typeof createSupplierSchema>;
 export type UpdateSupplierInput = z.infer<typeof updateSupplierSchema>;
+export type SupplierLedgerNoteInput = z.infer<typeof supplierLedgerNoteSchema>;
 export type SupplierQuery = z.infer<typeof supplierQuerySchema>;

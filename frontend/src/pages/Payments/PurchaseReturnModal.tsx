@@ -279,7 +279,7 @@ export const PurchaseReturnModal = ({ parentInvoiceId, isOpen = true, onClose, o
                                   type="number"
                                   min={0}
                                   max={maxReturnable}
-                                  step="any"
+                                  step={String(row.base_unit || row.selected_unit || '').toUpperCase() === 'PCS' ? '1' : 'any'}
                                   disabled={maxReturnable <= 0}
                                   value={returnQtys[row.unique_line_id] !== undefined && returnQtys[row.unique_line_id] !== 0 ? returnQtys[row.unique_line_id] : (returnQtys[row.unique_line_id] === 0 ? '' : '')}
                                   onChange={(e) => {

@@ -481,8 +481,8 @@ export function LiquidityLedger() {
                           <tr>
                             <th className="py-3 px-4">Product Name &amp; Code</th>
                             <th className="py-3 px-4">Category</th>
-                            <th className="py-3 px-4 text-right">Remaining Stock (KG)</th>
-                            <th className="py-3 px-4 text-right">Rolling Avg Cost / KG</th>
+                            <th className="py-3 px-4 text-right">Remaining Stock</th>
+                            <th className="py-3 px-4 text-right">Rolling Avg Cost / Unit</th>
                             <th className="py-3 px-4 text-right">Total Asset Value (PKR)</th>
                           </tr>
                         </thead>
@@ -496,7 +496,7 @@ export function LiquidityLedger() {
                               <td className="py-3 px-4 text-slate-600 text-xs">
                                 <span className="px-2 py-0.5 bg-slate-100 rounded text-slate-700 font-medium">{row.category}</span>
                               </td>
-                              <td className="py-3 px-4 text-right font-bold font-mono text-slate-900">{formatNumber(row.remaining_kg)} KG</td>
+                              <td className="py-3 px-4 text-right font-bold font-mono text-slate-900">{formatNumber(row.remaining_kg)} {row.base_unit || 'KG'}</td>
                               <td className="py-3 px-4 text-right font-mono text-slate-600">{formatPKR(row.avg_cost)}</td>
                               <td className="py-3 px-4 text-right font-bold text-blue-700 font-mono">{formatPKR(row.total_asset_value)}</td>
                             </tr>

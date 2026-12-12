@@ -162,8 +162,17 @@ export default function InvoiceDetailModal({ isOpen, onClose, invoice, type = 's
     ? Number(invoice.balance_due)
     : Math.round((netFinalInvoiceTotal - paidAmount) * 100) / 100;
 
+  const isPcsLine = (item: any) => {
+    const prod = allProducts.find((p) => p.id === item.product_id);
+    const u = String(item.base_unit || prod?.base_unit || item.selected_unit || '').trim().toUpperCase();
+    return u === 'PCS' || u === 'PC' || u === 'PIECE' || u === 'PIECES';
+  };
+
+  const hasKgItems = (invoice.items || []).some((item) => !isPcsLine(item));
+
   const totalBags = Math.round(
     (invoice.items || []).reduce((acc, item) => {
+      if (isPcsLine(item)) return acc;
       const itemReturnedQty = Number(item.returned_quantity || 0);
       const childCalculatedReturnedQty = childReturns.reduce((cAcc, cn) => {
         const matching = (cn.items || []).filter(
@@ -419,7 +428,8 @@ export default function InvoiceDetailModal({ isOpen, onClose, invoice, type = 's
                   </tr>
                 ) : (
                   invoice.items.map((item, idx) => {
-                    const unitName = item.selected_unit || 'Dasti';
+                    const matchingProduct = allProducts.find((p) => p.id === item.product_id);
+                    const unitName = isPcsLine(item) ? 'PCS' : (item.selected_unit || matchingProduct?.base_unit || 'KG');
 
                     const itemReturnedQty = Number(item.returned_quantity || 0);
                     const childCalculatedReturnedQty = childReturns.reduce((acc, cn) => {
@@ -433,7 +443,6 @@ export default function InvoiceDetailModal({ isOpen, onClose, invoice, type = 's
                     const origQty = Number(item.quantity || 0);
                     const netQty = Math.max(0, origQty - returnedQty);
 
-                    const matchingProduct = allProducts.find((p) => p.id === item.product_id);
                     const productSize =
                       item.product_size ||
                       item.size ||
@@ -540,10 +549,12 @@ export default function InvoiceDetailModal({ isOpen, onClose, invoice, type = 's
             </div>
 
             <div className="w-full md:w-72 space-y-2 text-xs border-t md:border-t-0 md:border-l border-slate-200 pt-3 md:pt-0 md:pl-6">
-              <div className="flex justify-between text-slate-600">
-                <span>Total Bags:</span>
-                <span className="font-mono font-bold text-slate-800">{formatNumber(totalBags)}</span>
-              </div>
+              {hasKgItems && (
+                <div className="flex justify-between text-slate-600">
+                  <span>Total Bags:</span>
+                  <span className="font-mono font-bold text-slate-800">{formatNumber(totalBags)}</span>
+                </div>
+              )}
               <div className="flex justify-between text-slate-600">
                 <span>Subtotal:</span>
                 <span className="font-mono font-semibold">{formatPKR(subtotal)}</span>

@@ -169,7 +169,7 @@ export default function ProductsListPage() {
                   Pricing
                 </th>
                 <th className="px-6 py-4 text-left text-xs font-semibold text-slate-500 uppercase tracking-wider">
-                  Current Stock (KG)
+                  Current Stock
                 </th>
                 <th className="px-6 py-4 text-left text-xs font-semibold text-slate-500 uppercase tracking-wider">
                   Status
@@ -196,7 +196,9 @@ export default function ProductsListPage() {
                   </td>
                 </tr>
               ) : (
-                filteredProducts.map((product) => (
+                filteredProducts.map((product) => {
+                  const prodUnit = (product.base_unit || product.uom_abbreviation || 'KG').toUpperCase() === 'PCS' ? 'PCS' : 'KG';
+                  return (
                   <tr key={product.id} className="hover:bg-slate-50/50 transition-colors">
                     <td className="px-6 py-4 whitespace-nowrap">
                       <div className="flex items-center">
@@ -222,12 +224,12 @@ export default function ProductsListPage() {
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap">
                       <span className="inline-flex items-center gap-1 rounded-md bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-700 border border-blue-100">
-                        {product.category || product.category_name} ({Number(product.bag_weight_kg || 25).toFixed(2)} KG/Bag)
+                        {product.category || product.category_name}{prodUnit === 'KG' ? ` (${Number(product.bag_weight_kg || 25).toFixed(2)} KG/Bag)` : ' • PCS'}
                       </span>
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap">
                       <div className="text-sm text-slate-900 font-medium">
-                        {formatCurrency(product.sale_price)} / KG
+                        {formatCurrency(product.sale_price)} / {prodUnit}
                       </div>
                       {!isCashier && (
                         <div className="text-xs text-slate-500 mt-0.5">
@@ -237,7 +239,7 @@ export default function ProductsListPage() {
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap">
                       <div className="text-sm text-slate-900 font-bold">
-                        {Number(product.current_stock ?? product.opening_stock).toLocaleString()} KG
+                        {Number(product.current_stock ?? product.opening_stock).toLocaleString()} {prodUnit}
                       </div>
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap">
@@ -261,7 +263,8 @@ export default function ProductsListPage() {
                       )}
                     </td>
                   </tr>
-                ))
+                  );
+                })
               )}
             </tbody>
           </table>

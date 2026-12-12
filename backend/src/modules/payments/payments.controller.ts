@@ -1,6 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import * as paymentsService from './payments.service';
-import { createPaymentSchema } from './payments.schemas';
+import { createPaymentSchema, updatePaymentSchema } from './payments.schemas';
 import { ok } from '../../shared/apiResponse';
 import { ValidationError } from '../../shared/errors';
 import db from '../../db/knex';
@@ -77,6 +77,37 @@ export async function createPayment(req: Request, res: Response, next: NextFunct
     const userId = req.user?.id;
     const payment = await paymentsService.createPayment(parsed.data, userId);
     res.status(201).json(ok(payment));
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function getPayment(req: Request, res: Response, next: NextFunction) {
+  try {
+    const payment = await paymentsService.getPaymentById(req.params.id);
+    res.json(ok(payment));
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function updatePayment(req: Request, res: Response, next: NextFunction) {
+  try {
+    const parsed = updatePaymentSchema.safeParse(req.body);
+    if (!parsed.success) {
+      throw new ValidationError(parsed.error.errors.map((e) => e.message).join(', '));
+    }
+    const updated = await paymentsService.updatePayment(req.params.id, parsed.data, req.user?.id);
+    res.json(ok(updated));
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function deletePayment(req: Request, res: Response, next: NextFunction) {
+  try {
+    const result = await paymentsService.deletePayment(req.params.id);
+    res.json(ok(result));
   } catch (error) {
     next(error);
   }

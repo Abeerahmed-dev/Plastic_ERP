@@ -2,6 +2,7 @@ import type { Knex } from 'knex';
 import db from '../../db/knex';
 import { CreateSupplierInput, UpdateSupplierInput, SupplierQuery } from './suppliers.schemas';
 import { autoClearDueSupplierPdcs } from '../supplier-payments/supplier-payments.repository';
+import { enrichSupplierContraRows } from '../payments/tripartite-contra.helper';
 
 export interface SupplierRow {
   id: string;
@@ -16,6 +17,8 @@ export interface SupplierRow {
   opening_payable: number;
   is_active: boolean;
   notes: string | null;
+  ledger_note?: string | null;
+  ledgerNote?: string | null;
   created_by: string | null;
   created_at: Date;
   updated_at: Date;
@@ -44,6 +47,11 @@ export interface SupplierLedgerEntry {
   balance: number;
   payment_method?: string | null;
   notes?: string | null;
+  contra_customer_id?: string | null;
+  counterparty_name?: string | null;
+  counterparty_city?: string | null;
+  customer_name?: string | null;
+  customer_city?: string | null;
 }
 
 /**
@@ -265,6 +273,8 @@ export async function findAllSuppliers(query: SupplierQuery): Promise<{
       const details = await computeSupplierNetBalance(r.id);
       return {
         ...r,
+        ledger_note: r.ledger_note ?? null,
+        ledgerNote: r.ledger_note ?? null,
         total_billed_liability: details.total_billed_liability,
         sum_purchase_invoice: details.sum_purchase_invoice,
         sum_debit_note: details.sum_debit_note,
@@ -285,6 +295,8 @@ export async function findSupplierById(id: string): Promise<SupplierWithBalance 
   const details = await computeSupplierNetBalance(id);
   return {
     ...row,
+    ledger_note: row.ledger_note ?? null,
+    ledgerNote: row.ledger_note ?? null,
     total_billed_liability: details.total_billed_liability,
     sum_purchase_invoice: details.sum_purchase_invoice,
     sum_debit_note: details.sum_debit_note,
@@ -367,11 +379,21 @@ export async function updateSupplier(
   id: string,
   data: UpdateSupplierInput,
 ): Promise<SupplierWithBalance | undefined> {
+  const rawNote = data.ledger_note !== undefined ? data.ledger_note : (data as any).ledgerNote;
   const updatePayload: Record<string, any> = {
     ...data,
     email: data.email || null,
     updated_at: new Date(),
   };
+  delete updatePayload.ledgerNote;
+  if (rawNote !== undefined) {
+    const hasCol = await db.schema.hasColumn('suppliers', 'ledger_note');
+    if (hasCol) {
+      updatePayload.ledger_note = rawNote && String(rawNote).trim().length > 0 ? String(rawNote).trim() : null;
+    } else {
+      delete updatePayload.ledger_note;
+    }
+  }
 
   const openingVal = data.opening_payable !== undefined ? data.opening_payable : data.opening_balance;
   if (openingVal !== undefined) {
@@ -385,6 +407,20 @@ export async function updateSupplier(
     .returning('*');
 
   if (!row) return undefined;
+  return findSupplierById(id);
+}
+
+export async function updateSupplierLedgerNote(
+  id: string,
+  ledgerNote: string | null | undefined,
+): Promise<SupplierWithBalance | undefined> {
+  const cleaned = ledgerNote && String(ledgerNote).trim().length > 0 ? String(ledgerNote).trim() : null;
+  const hasCol = await db.schema.hasColumn('suppliers', 'ledger_note');
+  if (hasCol) {
+    await db('suppliers')
+      .where({ id })
+      .update({ ledger_note: cleaned, updated_at: new Date() });
+  }
   return findSupplierById(id);
 }
 
@@ -409,6 +445,11 @@ export async function getSupplierStatement(id: string): Promise<SupplierLedgerEn
     credit: number;
     payment_method: string | null;
     notes: string | null;
+    contra_customer_id?: string | null;
+    counterparty_name?: string | null;
+    counterparty_city?: string | null;
+    customer_name?: string | null;
+    customer_city?: string | null;
   }> = [];
 
   // 1. Purchase Invoices & Debit Notes (Returns)
@@ -455,13 +496,46 @@ export async function getSupplierStatement(id: string): Promise<SupplierLedgerEn
   }
 
   // 2. Supplier Payments, Advances & Cash Refunds
-  const payments = await db('supplier_payments')
-    .where('supplier_id', id)
-    .select('id', 'payment_date', 'payment_number', 'amount', 'payment_type', 'payment_method', 'notes', 'created_at');
+  const hasSuppContraCols = await db.schema.hasColumn('supplier_payments', 'contra_customer_id');
+  const rawPayments = await db('supplier_payments as sp')
+    .modify((qb: Knex.QueryBuilder) => {
+      if (hasSuppContraCols) {
+        qb.leftJoin('customers as cc', 'sp.contra_customer_id', 'cc.id');
+      }
+    })
+    .where('sp.supplier_id', id)
+    .select(
+      'sp.id',
+      'sp.payment_date',
+      'sp.payment_number',
+      'sp.amount',
+      'sp.payment_type',
+      'sp.payment_method',
+      'sp.notes',
+      'sp.created_at',
+      ...(hasSuppContraCols
+        ? [
+            'sp.contra_customer_id',
+            'sp.counterparty_name',
+            'sp.counterparty_city',
+            'cc.name as cc_name',
+            'cc.city as cc_city',
+          ]
+        : [])
+    );
+
+  const payments = await enrichSupplierContraRows(rawPayments, db);
 
   for (const pay of payments) {
     const amt = Number(pay.amount);
     const payDate = pay.payment_date ? new Date(pay.payment_date) : (pay.created_at ? new Date(pay.created_at) : new Date());
+    const contraFields = {
+      contra_customer_id: pay.contra_customer_id || null,
+      counterparty_name: pay.counterparty_name || null,
+      counterparty_city: pay.counterparty_city || null,
+      customer_name: pay.customer_name || null,
+      customer_city: pay.customer_city || null,
+    };
 
     if (pay.payment_type === 'CASH_REFUND' || amt < 0) {
       // Cash Refund from supplier: increases our liability / decreases advance
@@ -477,6 +551,7 @@ export async function getSupplierStatement(id: string): Promise<SupplierLedgerEn
         credit: Math.abs(amt),
         payment_method: pay.payment_method || null,
         notes: pay.notes || 'Cash Refund from Supplier',
+        ...contraFields,
       });
     } else if (pay.payment_type === 'ADVANCE_DEPOSIT') {
       // Advance to Supplier: reduces liability / creates advance credit
@@ -492,6 +567,7 @@ export async function getSupplierStatement(id: string): Promise<SupplierLedgerEn
         credit: 0,
         payment_method: pay.payment_method || null,
         notes: pay.notes || 'Advance Deposit to Supplier',
+        ...contraFields,
       });
     } else {
       // Supplier Payment
@@ -507,6 +583,7 @@ export async function getSupplierStatement(id: string): Promise<SupplierLedgerEn
         credit: 0,
         payment_method: pay.payment_method || null,
         notes: pay.notes || null,
+        ...contraFields,
       });
     }
   }
@@ -565,6 +642,11 @@ export async function getSupplierStatement(id: string): Promise<SupplierLedgerEn
       balance: running_balance,
       payment_method: t.payment_method,
       notes: t.notes,
+      contra_customer_id: t.contra_customer_id ?? null,
+      counterparty_name: t.counterparty_name ?? null,
+      counterparty_city: t.counterparty_city ?? null,
+      customer_name: t.customer_name ?? null,
+      customer_city: t.customer_city ?? null,
     });
   }
 

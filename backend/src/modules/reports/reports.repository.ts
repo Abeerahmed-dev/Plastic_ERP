@@ -69,6 +69,7 @@ export async function getInventoryLedgerReport() {
       'p.id as product_id',
       'p.name as product_name',
       'p.code as product_code',
+      'p.base_unit',
       'c.name as category',
       'p.total_stock_kg',
       'p.rolling_avg_cost_per_kg',
@@ -161,9 +162,10 @@ export async function getInventoryLedgerReport() {
       ? Math.round((total_asset_value / total_kg) * 100) / 100
       : fallbackAvgCost;
 
+    const unit = String(p.base_unit || '').trim().toUpperCase() === 'PCS' ? 'PCS' : 'KG';
     const bagWeight = Number(p.bag_weight_kg || 25.0);
-    const approxBags = bagWeight > 0 ? Math.round((total_kg / bagWeight) * 10) / 10 : 0;
-    const secondarySummary = `(approx ${approxBags} Bags @ ${bagWeight} KG/Bag)`;
+    const approxBags = unit === 'KG' && bagWeight > 0 ? Math.round((total_kg / bagWeight) * 10) / 10 : 0;
+    const secondarySummary = unit === 'KG' ? `(approx ${approxBags} Bags @ ${bagWeight} KG/Bag)` : '(Fixed: PCS)';
 
     const all_time_kg_purchased = Math.round((purchaseMap.get(p.product_id) || 0) * 100) / 100;
     const salesData = salesMap.get(p.product_id) || { kgSold: 0, revenue: 0, cogs: 0 };
@@ -176,6 +178,7 @@ export async function getInventoryLedgerReport() {
       product_id: p.product_id,
       product_name: p.product_name,
       product_code: p.product_code,
+      base_unit: unit,
       category: p.category,
       total_kg,
       avg_cost,
@@ -494,6 +497,7 @@ export async function getLiquidityUnsoldStockDetail() {
       product_id: item.product_id,
       name: item.product_name,
       code: item.product_code,
+      base_unit: item.base_unit || 'KG',
       category: item.category,
       remaining_kg: item.total_kg,
       avg_cost: item.avg_cost,
@@ -1495,6 +1499,7 @@ export async function getInventoryValuationReport() {
         'p.name as product_name',
         'p.code',
         'p.size',
+        'p.base_unit',
         'c.name as category',
         'p.total_stock_kg',
         'p.rolling_avg_cost_per_kg',
@@ -1666,12 +1671,14 @@ export async function getInventoryValuationReport() {
         : 0;
 
       const activeSellingPrice = Math.round(Number(r.fixed_retail_price_per_kg || r.sale_price || 0) * 100) / 100;
+      const base_unit = String(r.base_unit || '').trim().toUpperCase() === 'PCS' ? 'PCS' : 'KG';
 
       return {
         id: r.id,
         product_name: r.product_name || 'Unnamed Product',
         code: r.code || '',
         size: r.size || '',
+        base_unit,
         category: r.category || 'General',
         current_stock_kg: stock_on_hand,
         stock_on_hand,

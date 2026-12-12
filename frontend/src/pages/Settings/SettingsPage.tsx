@@ -6,7 +6,7 @@ import { toast } from 'sonner';
 import UsersListPage from '../Users/UsersListPage';
 import { settingsService } from '../../services/settings.service';
 
-type SettingsTab = 'employees' | 'controls' | 'feature_access';
+type SettingsTab = 'employees' | 'controls' | 'feature_access' | 'additional_charges';
 
 export default function SettingsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -42,6 +42,30 @@ export default function SettingsPage() {
     toggleMutation.mutate({ [key]: currentVal });
   };
 
+  const { data: additionalCharges, isLoading: loadingCharges } = useQuery({
+    queryKey: ['additional-charges'],
+    queryFn: () => settingsService.getAdditionalCharges(),
+  });
+  const [slipChargesInput, setSlipChargesInput] = useState<string | null>(null);
+  const effectiveSlipCharges =
+    slipChargesInput !== null
+      ? slipChargesInput
+      : String(additionalCharges?.slip_charges ?? 2);
+
+  const chargesMutation = useMutation({
+    mutationFn: (slip_charges: number) =>
+      settingsService.updateAdditionalCharges({ slip_charges }),
+    onSuccess: (data) => {
+      setSlipChargesInput(String(data.slip_charges));
+      qc.invalidateQueries({ queryKey: ['additional-charges'] });
+      toast.success('Additional charges updated successfully!');
+    },
+    onError: (err: any) => {
+      const msg = err?.response?.data?.message || 'Failed to update additional charges.';
+      toast.error(msg);
+    },
+  });
+
   const tabs = [
     {
       id: 'employees' as SettingsTab,
@@ -54,6 +78,12 @@ export default function SettingsPage() {
       label: 'Feature Access',
       icon: ShieldCheck,
       description: 'Cashier screen feature access toggles (Customer & Party)',
+    },
+    {
+      id: 'additional_charges' as SettingsTab,
+      label: 'Additional Charges',
+      icon: Receipt,
+      description: 'Configure default Slip Charges for POS & Sales Invoices',
     },
     {
       id: 'controls' as SettingsTab,
@@ -675,6 +705,61 @@ export default function SettingsPage() {
                 </div>
               </div>
             </div>
+          </div>
+        )}
+
+        {activeTab === 'additional_charges' && (
+          <div className="bg-white dark:bg-[#161925] rounded-2xl p-6 border border-slate-200/80 dark:border-[#23283B] shadow-xs max-w-2xl space-y-5">
+            <div className="flex items-center gap-3">
+              <div className="p-2.5 bg-amber-100 dark:bg-amber-900/30 rounded-xl text-amber-600 dark:text-amber-400">
+                <Receipt className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="text-lg font-bold text-slate-900 dark:text-white">Additional Charges</h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Ye charges automatically POS Invoice aur Sales Invoice par apply honge.
+                </p>
+              </div>
+            </div>
+
+            {loadingCharges ? (
+              <div className="flex items-center gap-2 text-sm text-slate-500 py-4">
+                <Loader2 className="w-4 h-4 animate-spin" />
+                <span>Loading settings...</span>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                <div>
+                  <label className="block text-sm font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Slip Charges (Rs)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="1"
+                    value={effectiveSlipCharges}
+                    onChange={(e) => setSlipChargesInput(e.target.value)}
+                    className="w-full max-w-xs px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#121520] text-sm font-semibold text-slate-900 dark:text-white"
+                  />
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1.5">
+                    Default: Rs. 2. Agar 0 set karenge to slip charges nahi lagenge.
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={chargesMutation.isPending}
+                  onClick={() => {
+                    const num = Math.max(0, Number(effectiveSlipCharges) || 0);
+                    chargesMutation.mutate(num);
+                  }}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-sm font-bold shadow-xs disabled:opacity-50 cursor-pointer"
+                >
+                  {chargesMutation.isPending && <Loader2 className="w-4 h-4 animate-spin" />}
+                  <span>Save Additional Charges</span>
+                </button>
+              </div>
+            )}
           </div>
         )}
       </div>

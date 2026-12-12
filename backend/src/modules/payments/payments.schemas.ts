@@ -55,3 +55,22 @@ export const createPaymentSchema = z
   });
 
 export type CreatePaymentInput = z.infer<typeof createPaymentSchema>;
+
+export const updatePaymentSchema = z.object({
+  supplier_id: z.string().uuid('Invalid supplier ID').optional().nullable(),
+  invoice_id: z.string().uuid('Invalid invoice ID').optional().nullable(),
+  payment_date: z.string().optional(),
+  amount: z.preprocess(
+    (val) => (val === undefined ? undefined : (val === '' || val === null || isNaN(Number(val)) ? 0 : Number(val))),
+    z.number().min(0.01, 'Amount must be greater than 0').optional()
+  ),
+  payment_method: z.enum(['CASH', 'BANK', 'PDC', 'BANK_TRANSFER', 'CHEQUE', 'DIRECT_TO_SUPPLIER']).optional(),
+  bank_account_id: z.preprocess((val) => (val === '' ? null : val), z.string().uuid().optional().nullable()),
+  notes: z.preprocess((val) => (val === '' ? null : val), z.string().optional().nullable()),
+  cheque_number: z.preprocess((val) => (val === '' ? null : val), z.string().optional().nullable()),
+  cheque_bank_name: z.preprocess((val) => (val === '' ? null : val), z.string().optional().nullable()),
+  cheque_due_date: z.preprocess((val) => (val === '' ? null : val), z.string().optional().nullable()),
+  cheque_status: z.enum(['PENDING', 'CLEARED', 'BOUNCED']).optional().nullable(),
+});
+
+export type UpdatePaymentInput = z.infer<typeof updatePaymentSchema>;

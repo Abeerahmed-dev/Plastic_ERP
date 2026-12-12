@@ -85,6 +85,7 @@ const accountantNavSections: { heading: string; items: NavItem[] }[] = [
     heading: 'Accountant Menu',
     items: [
       { to: '/customers', label: 'Customer', icon: Users, permission: null },
+      { to: '/invoices', label: 'Sales Invoices', icon: FileText, permission: null },
       { to: '/suppliers', label: 'Party', icon: Truck, permission: null },
       { to: '/purchases', label: 'Purchasing Invoice', icon: FileText, permission: null },
       { to: '/products', label: 'Products', icon: Box, permission: null },

@@ -63,13 +63,17 @@ export function OfflineSyncStatus({
         return;
       }
       setIsSyncing(true);
-      const res = await offlineVaultService.syncOfflineInvoices();
+      const [res, ledgerRes] = await Promise.all([
+        offlineVaultService.syncOfflineInvoices(),
+        offlineVaultService.syncOfflineLedgerActions(),
+      ]);
       const remaining = await offlineVaultService.getPendingCount();
       setPendingCount(remaining);
+      const totalSynced = Number(res?.synced || 0) + Number(ledgerRes?.synced || 0);
       if (remaining === 0) {
-        if (!silent) toast.success('All offline invoices synced successfully!');
-      } else if (res?.synced > 0 && !silent) {
-        toast.warning(`${res.synced} synced, ${remaining} failed — check pending queue.`);
+        if (!silent) toast.success('All offline records synced successfully!');
+      } else if (totalSynced > 0 && !silent) {
+        toast.warning(`${totalSynced} synced, ${remaining} failed — check pending queue.`);
       }
       await invalidateAllDomains(queryClient);
       erpSyncBus.emit('offline-sync');

@@ -1,5 +1,7 @@
 import db from '../../db/knex';
 import { Knex } from 'knex';
+import { ValidationError } from '../../shared/errors';
+import { isPcsUnit, isWholeNumberQty, normalizeProductUnit } from '../../shared/productUnit';
 
 export interface PurchaseInvoiceQuery {
   page: number;
@@ -391,11 +393,18 @@ export async function findPurchaseInvoiceById(id: string) {
       'pii.*',
       'p.name as product_name',
       'p.code as product_code',
+      'p.base_unit as base_unit',
       'c.name as category_name',
       'c.bag_weight_kg as category_bag_weight_kg'
     );
 
-  return { ...invoice, items, linked_debit_notes };
+  const normalizedItems = items.map((item: any) => ({
+    ...item,
+    base_unit: normalizeProductUnit(item.base_unit),
+    selected_unit: isPcsUnit(item.base_unit) ? 'PCS' : (item.selected_unit || 'KG'),
+  }));
+
+  return { ...invoice, items: normalizedItems, linked_debit_notes };
 }
 
 function sanitizePurchaseItems(items: any[]) {
@@ -442,11 +451,16 @@ async function applyNewPurchaseItemInventory(
   const productWithCat = await trx('products as p')
     .where('p.id', item.product_id)
     .forUpdate()
-    .select('p.id', 'p.name', 'p.size', 'p.total_stock_kg', 'p.rolling_avg_cost_per_kg')
+    .select('p.id', 'p.name', 'p.size', 'p.base_unit', 'p.total_stock_kg', 'p.rolling_avg_cost_per_kg')
     .first();
 
   if (!productWithCat) {
     throw new Error(`Product not found for product ID ${item.product_id}`);
+  }
+
+  const productBaseUnit = normalizeProductUnit(productWithCat.base_unit);
+  if (productBaseUnit === 'PCS' && !isWholeNumberQty(Number(quantity_kg))) {
+    throw new ValidationError(`"${productWithCat.name}" is tracked in Pieces (PCS), so purchase quantity must be a whole number.`);
   }
 
   const incoming_kg = quantity_kg;
@@ -624,7 +638,7 @@ async function applyNewPurchaseItemInventory(
     product_id: item.product_id,
     size: itemSize,
     quantity: quantity_kg,
-    selected_unit: item.selected_unit || 'KG',
+    selected_unit: productBaseUnit === 'PCS' ? 'PCS' : (item.selected_unit || 'KG'),
     actual_weight_per_unit: 1.0,
     net_kg_processed: incoming_kg,
     net_kg_added: remainder_kg,
@@ -1210,7 +1224,7 @@ export async function processPurchaseReturn(
     const parentItems = await trx('purchase_invoice_items as pii')
       .join('products as p', 'pii.product_id', 'p.id')
       .where('pii.purchase_invoice_id', parentInvoiceId)
-      .select('pii.*', 'p.name as product_name', 'p.rolling_avg_cost_per_kg');
+      .select('pii.*', 'p.name as product_name', 'p.base_unit', 'p.rolling_avg_cost_per_kg');
 
     const existingDebitNotes = await trx('purchase_invoices as pi')
       .join('purchase_invoice_items as pii', 'pi.id', 'pii.purchase_invoice_id')
@@ -1247,6 +1261,10 @@ export async function processPurchaseReturn(
       );
       if (!parentItem) {
         throw new Error(`Product ${itemInput.product_id} was not billed on the parent invoice.`);
+      }
+
+      if (isPcsUnit(parentItem.base_unit) && !isWholeNumberQty(returnedQty)) {
+        throw new ValidationError(`"${parentItem.product_name}" is tracked in Pieces (PCS), so return quantity must be a whole number.`);
       }
 
       const originalQty = Math.abs(Number(parentItem.quantity || 0));
@@ -1416,7 +1434,8 @@ export async function getPurchaseInvoiceReturnSummary(parentInvoiceId: string) {
       'pii.*',
       'p.name as product_name',
       'p.code as product_code',
-      'p.size as product_size'
+      'p.size as product_size',
+      'p.base_unit as base_unit'
     );
 
   const existingDebitNotes = await db('purchase_invoices as pi')
@@ -1465,7 +1484,8 @@ export async function getPurchaseInvoiceReturnSummary(parentInvoiceId: string) {
         product_name: item.product_name,
         product_code: item.product_code,
         product_size: item.product_size,
-        selected_unit: item.selected_unit || 'KG',
+        base_unit: normalizeProductUnit(item.base_unit),
+        selected_unit: isPcsUnit(item.base_unit) ? 'PCS' : (item.selected_unit || 'KG'),
         unit_price: Number(item.unit_price || 0),
         original_quantity: originalQty,
         previously_returned: previouslyReturned,
@@ -1553,6 +1573,7 @@ export async function getRecentPurchasesForStockUpdate(limit: number = 20) {
       'pii.landed_cost_per_kg',
       'p.name as product_name',
       'p.code as product_code',
+      'p.base_unit as base_unit',
       'p.cost_price as current_cost_price',
       'p.sale_price as current_sale_price',
       'p.fixed_retail_price_per_kg',
@@ -1565,6 +1586,7 @@ export async function getRecentPurchasesForStockUpdate(limit: number = 20) {
     const list = itemsByPurchase.get(item.purchase_invoice_id) || [];
     list.push({
       ...item,
+      base_unit: normalizeProductUnit(item.base_unit),
       quantity_kg: Number(item.quantity || 0),
       base_unit_price: Number(item.unit_price || 0),
       delivery_charge_per_kg: Number(item.delivery_charge_per_kg || 0),

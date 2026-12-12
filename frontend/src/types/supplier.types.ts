@@ -12,6 +12,8 @@ export interface Supplier {
   outstanding_payable: number;
   is_active: boolean;
   notes: string | null;
+  ledger_note?: string | null;
+  ledgerNote?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -28,6 +30,8 @@ export interface CreateSupplierData {
   opening_balance?: number;
   opening_advance?: number;
   notes?: string;
+  ledger_note?: string | null;
+  ledgerNote?: string | null;
 }
 
 export type UpdateSupplierData = Partial<Omit<CreateSupplierData, 'opening_advance'>> & {

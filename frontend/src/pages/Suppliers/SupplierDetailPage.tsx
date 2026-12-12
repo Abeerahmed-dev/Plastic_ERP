@@ -223,6 +223,7 @@ export default function SupplierDetailPage() {
           supplierCode={supplier.code}
           supplierCity={supplier.city}
           supplierPhone={supplier.phone}
+          ledgerNote={supplier.ledgerNote ?? supplier.ledger_note ?? null}
         />
       </main>
 

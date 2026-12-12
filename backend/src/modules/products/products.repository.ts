@@ -2,6 +2,7 @@ import db from '../../db/knex';
 import { Knex } from 'knex';
 import { CreateProductInput, UpdateProductInput, ProductQuery } from './products.schemas';
 import { ValidationError } from '../../shared/errors';
+import { isWholeNumberQty, normalizeProductUnit, ProductBaseUnit } from '../../shared/productUnit';
 
 export interface ProductRow {
   id: string;
@@ -9,6 +10,7 @@ export interface ProductRow {
   name: string;
   name_urdu?: string | null;
   size: string | null;
+  base_unit?: ProductBaseUnit;
   low_stock_threshold?: number;
   description: string | null;
   category_id: string;
@@ -187,18 +189,22 @@ export async function findAllProducts(query: ProductQuery): Promise<{
     .limit(limit)
     .offset(offset);
 
-  const withStock: ProductWithStock[] = rows.map((r: any) => ({
-    ...r,
-    total_stock_kg: Number(r.total_stock_kg || 0),
-    rolling_avg_cost_per_kg: Number(r.rolling_avg_cost_per_kg || r.cost_price || 0),
-    fixed_retail_price_per_kg: Number(r.fixed_retail_price_per_kg || r.sale_price || 0),
-    bag_weight_kg: Number(r.bag_weight_kg || 25),
-    uom_abbreviation: 'KG',
-    current_stock: Number(r.total_stock_kg || 0),
-    has_transactions: Boolean(r.has_transactions),
-    historical_wac: Number(r.cost_price || 0),
-    opening_stock: Number(r.opening_stock || 0),
-  }));
+  const withStock: ProductWithStock[] = rows.map((r: any) => {
+    const unit = normalizeProductUnit(r.base_unit);
+    return {
+      ...r,
+      base_unit: unit,
+      total_stock_kg: Number(r.total_stock_kg || 0),
+      rolling_avg_cost_per_kg: Number(r.rolling_avg_cost_per_kg || r.cost_price || 0),
+      fixed_retail_price_per_kg: Number(r.fixed_retail_price_per_kg || r.sale_price || 0),
+      bag_weight_kg: Number(r.bag_weight_kg || 25),
+      uom_abbreviation: unit,
+      current_stock: Number(r.total_stock_kg || 0),
+      has_transactions: Boolean(r.has_transactions),
+      historical_wac: Number(r.cost_price || 0),
+      opening_stock: Number(r.opening_stock || 0),
+    };
+  });
 
   withStock.sort(compareProducts);
 
@@ -238,13 +244,15 @@ export async function findProductById(
     }
   }
 
+  const resolvedUnit = normalizeProductUnit(product.base_unit);
   return {
     ...product,
+    base_unit: resolvedUnit,
     total_stock_kg: Number(product.total_stock_kg || 0),
     rolling_avg_cost_per_kg: Number(product.rolling_avg_cost_per_kg || product.cost_price || 0),
     fixed_retail_price_per_kg: Number(product.fixed_retail_price_per_kg || product.sale_price || 0),
     bag_weight_kg: Number(product.bag_weight_kg || 25),
-    uom_abbreviation: 'KG',
+    uom_abbreviation: resolvedUnit,
     current_stock: Number(product.total_stock_kg || 0),
     has_transactions: txCount > 0,
     transaction_count: txCount,
@@ -283,15 +291,19 @@ export async function findPOSAvailableProducts(search?: string): Promise<Product
     )
     .orderBy('products.name', 'asc');
 
-  const mapped = rows.map((r: any) => ({
-    ...r,
-    total_stock_kg: Number(r.total_stock_kg || 0),
-    rolling_avg_cost_per_kg: Number(r.rolling_avg_cost_per_kg || r.cost_price || 0),
-    fixed_retail_price_per_kg: Number(r.fixed_retail_price_per_kg || r.sale_price || 0),
-    bag_weight_kg: Number(r.bag_weight_kg || 25),
-    uom_abbreviation: 'KG',
-    current_stock: Number(r.total_stock_kg || 0),
-  }));
+  const mapped = rows.map((r: any) => {
+    const unit = normalizeProductUnit(r.base_unit);
+    return {
+      ...r,
+      base_unit: unit,
+      total_stock_kg: Number(r.total_stock_kg || 0),
+      rolling_avg_cost_per_kg: Number(r.rolling_avg_cost_per_kg || r.cost_price || 0),
+      fixed_retail_price_per_kg: Number(r.fixed_retail_price_per_kg || r.sale_price || 0),
+      bag_weight_kg: Number(r.bag_weight_kg || 25),
+      uom_abbreviation: unit,
+      current_stock: Number(r.total_stock_kg || 0),
+    };
+  });
 
   mapped.sort(compareProducts);
   return mapped;
@@ -317,11 +329,17 @@ export async function createProduct(
   const categoryRow = await db('categories').where({ id: data.category_id }).first();
   const categoryName = categoryRow ? categoryRow.name : 'General';
 
+  const resolvedUnit = normalizeProductUnit((data as any).base_unit);
+  if (resolvedUnit === 'PCS' && !isWholeNumberQty(initialStock)) {
+    throw new ValidationError('Opening stock must be a whole number for PCS products');
+  }
+
   const insertPayload: Record<string, any> = {
     code,
     name: data.name,
     name_urdu: data.name_urdu ?? null,
     size: (data.size && data.size.trim().length > 0) ? data.size.trim() : 'Standard',
+    base_unit: resolvedUnit,
     low_stock_threshold: data.low_stock_threshold !== undefined ? Number(data.low_stock_threshold) : 0,
     description: data.description ?? null,
     category_id: data.category_id,
@@ -421,6 +439,19 @@ export async function updateProduct(
 
     const targetStock = rawOpeningStock !== undefined ? Number(rawOpeningStock) : oldOpeningStock;
     const targetWac = rawHistoricalWac !== undefined ? Number(rawHistoricalWac) : oldInitWac;
+    const currentUnit = normalizeProductUnit(currentProduct.base_unit);
+    const nextUnit = data.base_unit !== undefined ? normalizeProductUnit(data.base_unit) : currentUnit;
+
+    if (data.base_unit !== undefined && nextUnit !== currentUnit) {
+      const txCount = await getProductTransactionCount(id, trx);
+      if (txCount > 0) {
+        throw new ValidationError('Cannot change product unit after transactions exist for this product.');
+      }
+    }
+
+    if (nextUnit === 'PCS' && rawOpeningStock !== undefined && !isWholeNumberQty(targetStock)) {
+      throw new ValidationError('Opening stock must be a whole number for PCS products.');
+    }
 
     const stockChanged = rawOpeningStock !== undefined && Math.abs(targetStock - oldOpeningStock) > 0.0001;
     const wacChanged = rawHistoricalWac !== undefined && Math.abs(targetWac - oldInitWac) > 0.0001;
@@ -436,7 +467,7 @@ export async function updateProduct(
 
           if (targetStock < usedFromInitBatch - 0.0001) {
             throw new ValidationError(
-              `Cannot reduce opening stock below ${usedFromInitBatch} KG because ${usedFromInitBatch} KG from the opening batch has already been sold.`
+              `Cannot reduce opening stock below ${usedFromInitBatch} ${nextUnit} because ${usedFromInitBatch} ${nextUnit} from the opening batch has already been sold.`
             );
           }
 
@@ -535,6 +566,9 @@ export async function updateProduct(
     const updatePayload: Record<string, any> = { ...data };
     delete updatePayload.opening_stock_kg;
     delete updatePayload.historical_wac;
+    if (data.base_unit !== undefined) {
+      updatePayload.base_unit = nextUnit;
+    }
 
     if (stockChanged || wacChanged) {
       const newTotalStock = Math.max(

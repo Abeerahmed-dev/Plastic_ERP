@@ -103,7 +103,7 @@ describe('InvoicePOSModal (POS-style Wholesale & Cash Sales Invoice)', () => {
     expect(createInvoiceSpy.mock.calls[0][0]).toMatchObject({
       customer_id: 'cust-credit-1',
       transport: 'Bilal Goods',
-      slip_charges: 0,
+      slip_charges: 2,
       items: [
         expect.objectContaining({
           product_id: 'prod-4x18',
