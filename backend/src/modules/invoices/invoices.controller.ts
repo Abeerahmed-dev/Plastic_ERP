@@ -107,8 +107,13 @@ export async function createSalesReturn(req: Request, res: Response, next: NextF
       throw new ValidationError(parsed.error.errors.map(e => e.message).join(', '));
     }
 
+    const parentInvoiceId = req.params.id || parsed.data.invoice_id || parsed.data.parent_invoice_id;
+    if (!parentInvoiceId) {
+      throw new ValidationError('invoice_id is required');
+    }
+
     const userId = req.user?.id;
-    const creditNote = await invoicesService.processSalesReturn(req.params.id, parsed.data, userId);
+    const creditNote = await invoicesService.processSalesReturn(parentInvoiceId, parsed.data, userId);
     res.status(201).json(ok(creditNote));
   } catch (error) {
     next(error);

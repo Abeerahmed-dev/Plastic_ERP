@@ -3,6 +3,12 @@ import sabirLogo from '../../assets/sabirlogo.png';
 import { getUrduProductName, getUrduText } from '../../utils/bilingual';
 import { computeUnitTotals, getLineItemUnitLabel } from '../../utils/productUnit';
 import { isContraPaymentMethod, resolveContraCounterparty } from '../../utils/contraFormatters';
+import {
+  formatReceiptAmount2,
+  formatReceiptItemDisplay,
+  formatReceiptReturnedQty,
+  resolveReceiptReturnsSummary,
+} from '../../utils/printThermal';
 
 interface ThermalReceiptProps {
   data: any;
@@ -57,29 +63,7 @@ export const ThermalReceipt80mm: React.FC<ThermalReceiptProps> = ({ data }) => {
   // Normalize items array
   const rawItems: any[] = data.items || data.order_details || [];
   const items = rawItems.map((item) => {
-    const rawName = item.product_name || item.productName || item.product?.name || 'Item';
-    const rawSize = item.size || item.product_size || item.variant_size || null;
-    let baseName = rawName;
-    let sizePart = (rawSize || '').trim();
-
-    const parenMatch = rawName.match(/^(.*?)\s*\(([^)]+)\)$/);
-    if (parenMatch) {
-      baseName = parenMatch[1].trim();
-      if (!sizePart) sizePart = parenMatch[2].trim();
-    } else if (!sizePart && rawName.includes(' - ')) {
-      const idx = rawName.lastIndexOf(' - ');
-      baseName = rawName.substring(0, idx).trim();
-      sizePart = rawName.substring(idx + 3).trim();
-    } else if (sizePart && rawName.endsWith(` - ${sizePart}`)) {
-      baseName = rawName.slice(0, -(` - ${sizePart}`.length)).trim();
-    }
-
-    baseName = baseName.replace(/\s*\([^)]*\)$/, '').trim();
-
-    let fullName = rawName.replace(/([^\s])\(([^)]+)\)$/, '$1 ($2)');
-    if (sizePart && !fullName.includes(sizePart)) {
-      fullName = `${fullName} (${sizePart})`;
-    }
+    const { baseName, englishName: fullName } = formatReceiptItemDisplay(item);
 
     const qty = Number(item.quantity ?? item.qty ?? 1);
     const unit = getLineItemUnitLabel(item);
@@ -102,7 +86,11 @@ export const ThermalReceipt80mm: React.FC<ThermalReceiptProps> = ({ data }) => {
   const discount = Number(data.discount || 0);
   const deliveryCharge = Number(data.delivery_charge || data.delivery_charges || 0);
   const slipCharges = Number(data.slip_charges || data.slipCharges || 0);
-  const netPayable = Number(data.net_invoice_total ?? data.net_total ?? data.total_amount ?? 0);
+  const returnsSummary = resolveReceiptReturnsSummary(data);
+  const hasReturns = returnsSummary.hasReturns;
+  const netPayable = hasReturns
+    ? returnsSummary.netTotalAfterReturn
+    : Number(data.net_final_total ?? data.net_invoice_total ?? data.net_total ?? data.total_amount ?? 0);
   const cashTendered = Number(data.paid_amount ?? data.amount_paid ?? data.cash_tendered ?? netPayable);
   const {
     formattedTotalWeight,
@@ -255,6 +243,30 @@ export const ThermalReceipt80mm: React.FC<ThermalReceiptProps> = ({ data }) => {
           </tfoot>
         </table>
 
+        {hasReturns && (
+          <div className="border-y border-dashed border-black py-1 my-1.5 font-sans text-[11px]">
+            <div className="font-black text-[11px] uppercase tracking-wide mb-1">
+              RETURNED ITEMS (LESS)
+            </div>
+            <div className="divide-y divide-dotted divide-gray-400">
+              {returnsSummary.returnedItems.map((ret, rIdx) => {
+                const { englishName } = formatReceiptItemDisplay(ret);
+                const unitLabel = getLineItemUnitLabel(ret);
+                const qtyStr = formatReceiptReturnedQty(ret.returned_qty, unitLabel);
+                return (
+                  <div key={`${ret.product_id}-${rIdx}`} className="py-1">
+                    <div className="font-extrabold text-[11.5px] leading-snug">{englishName}</div>
+                    <div className="flex justify-between font-bold text-[10.5px]">
+                      <span>Ret: {qtyStr} @ {formatReceiptAmount2(ret.unit_price)}</span>
+                      <span className="font-black">-Rs. {formatReceiptAmount2(ret.return_amount)}</span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         {/* Totals Section */}
         <div className="space-y-1 text-[12px] pt-1 font-sans">
           <div className="flex justify-between">
@@ -278,10 +290,27 @@ export const ThermalReceipt80mm: React.FC<ThermalReceiptProps> = ({ data }) => {
 
           <div className="border-t border-black pt-1 my-0.5"></div>
 
-          <div className="flex justify-between font-extrabold text-[13px] py-0.5">
-            <span>NET PAYABLE:</span>
-            <span>Rs. {formatNumber(netPayable)}</span>
-          </div>
+          {hasReturns ? (
+            <>
+              <div className="flex justify-between font-bold">
+                <span>Gross Total:</span>
+                <span>Rs. {formatReceiptAmount2(returnsSummary.grossTotal)}</span>
+              </div>
+              <div className="flex justify-between font-extrabold">
+                <span>Less: Returned Amount:</span>
+                <span>-Rs. {formatReceiptAmount2(returnsSummary.totalReturnedAmount)}</span>
+              </div>
+              <div className="flex justify-between font-extrabold text-[13px] py-0.5 border-t border-black mt-0.5 pt-1">
+                <span>Net Total:</span>
+                <span>Rs. {formatReceiptAmount2(returnsSummary.netTotalAfterReturn)}</span>
+              </div>
+            </>
+          ) : (
+            <div className="flex justify-between font-extrabold text-[13px] py-0.5">
+              <span>NET PAYABLE:</span>
+              <span>Rs. {formatNumber(netPayable)}</span>
+            </div>
+          )}
 
           <div className="border-b border-black pb-0.5 mb-1"></div>
 

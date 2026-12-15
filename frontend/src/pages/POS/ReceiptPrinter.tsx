@@ -2,7 +2,13 @@ import { forwardRef } from 'react';
 import { createPortal } from 'react-dom';
 import sabirLogoThermal from '../../assets/sabirlogo_thermal.png';
 import { getUrduProductName } from '../../utils/bilingual';
-import { getNextSequentialBillNumber } from '../../utils/printThermal';
+import {
+  formatReceiptAmount2,
+  formatReceiptItemDisplay,
+  formatReceiptReturnedQty,
+  getNextSequentialBillNumber,
+  resolveReceiptReturnsSummary,
+} from '../../utils/printThermal';
 import { computeUnitTotals, getLineItemUnitLabel } from '../../utils/productUnit';
 import { formatCounterpartyLabel } from '../../utils/contraFormatters';
 
@@ -34,6 +40,8 @@ export const ReceiptPrinter = forwardRef<HTMLDivElement, ReceiptProps>(
     const deliveryCharge = Number(invoice.delivery_charge ?? invoice.delivery_charges ?? invoice.deliveryCharges ?? 0);
     const slipCharges = Number(invoice.slip_charges ?? invoice.slipCharges ?? 0);
     const totalAmount = Number(invoice.total_amount || 0);
+    const returnsSummary = resolveReceiptReturnsSummary(invoice);
+    const hasReturns = returnsSummary.hasReturns;
 
     const {
       formattedTotalWeight,
@@ -61,9 +69,10 @@ export const ReceiptPrinter = forwardRef<HTMLDivElement, ReceiptProps>(
     const splitBank = Number(invoice.split_bank_amount ?? 0);
 
     const paidAmount = Number(invoice.paid_amount ?? invoice.amount_paid ?? 0);
+    const effectiveTotal = hasReturns ? returnsSummary.netTotalAfterReturn : totalAmount;
     const cashTendered = isSplit ? splitCash : (isBank || isCheque || isDirectToSupplier ? paidAmount : Number(invoice.cash_tendered ?? paidAmount));
-    const balanceDue = Number(invoice.balance_due ?? Math.max(0, totalAmount - paidAmount));
-    const changeReturn = isBank || isCheque || isDirectToSupplier ? 0 : Number(invoice.change_returned ?? Math.max(0, (isSplit ? (splitCash + splitBank) : cashTendered) - totalAmount));
+    const balanceDue = Number(invoice.balance_due ?? Math.max(0, effectiveTotal - paidAmount));
+    const changeReturn = isBank || isCheque || isDirectToSupplier ? 0 : Number(invoice.change_returned ?? Math.max(0, (isSplit ? (splitCash + splitBank) : cashTendered) - effectiveTotal));
 
     const receiptContent = (
       <div
@@ -183,31 +192,7 @@ export const ReceiptPrinter = forwardRef<HTMLDivElement, ReceiptProps>(
               const isItemReturn = item.isReturn || item.quantity < 0;
               const displayQty = isItemReturn ? -Math.abs(item.quantity) : item.quantity;
               const lineTotal = displayQty * item.unit_price;
-              const rawEnglishName = item.productName || item.product_name || 'Item';
-
-              let baseName = rawEnglishName;
-              let sizePart = (item.size || item.product_size || item.variant_size || '').trim();
-
-              const parenMatch = rawEnglishName.match(/^(.*?)\s*\(([^)]+)\)$/);
-              if (parenMatch) {
-                baseName = parenMatch[1].trim();
-                if (!sizePart) {
-                  sizePart = parenMatch[2].trim();
-                }
-              } else if (!sizePart && rawEnglishName.includes(' - ')) {
-                const idx = rawEnglishName.lastIndexOf(' - ');
-                baseName = rawEnglishName.substring(0, idx).trim();
-                sizePart = rawEnglishName.substring(idx + 3).trim();
-              } else if (sizePart && rawEnglishName.endsWith(` - ${sizePart}`)) {
-                baseName = rawEnglishName.slice(0, -(` - ${sizePart}`.length)).trim();
-              }
-
-              baseName = baseName.replace(/\s*\([^)]*\)$/, '').trim();
-
-              let englishName = rawEnglishName.replace(/([^\s])\(([^)]+)\)$/, '$1 ($2)');
-              if (sizePart && !englishName.includes(sizePart)) {
-                englishName = `${englishName} (${sizePart})`;
-              }
+              const { baseName, englishName } = formatReceiptItemDisplay(item);
 
               const urduBase = getUrduProductName(baseName, item.name_urdu || item.product_name_urdu, item.category);
 
@@ -252,6 +237,30 @@ export const ReceiptPrinter = forwardRef<HTMLDivElement, ReceiptProps>(
           </tfoot>
         </table>
 
+        {hasReturns && (
+          <div className="border-y border-dashed border-black py-1 my-1.5 font-sans text-[11px]">
+            <div className="font-black text-[11px] uppercase tracking-wide mb-1">
+              RETURNED ITEMS (LESS)
+            </div>
+            <div className="divide-y divide-dotted divide-gray-400">
+              {returnsSummary.returnedItems.map((ret, rIdx) => {
+                const { englishName } = formatReceiptItemDisplay(ret);
+                const unitLabel = getLineItemUnitLabel(ret);
+                const qtyStr = formatReceiptReturnedQty(ret.returned_qty, unitLabel);
+                return (
+                  <div key={`${ret.product_id}-${rIdx}`} className="py-1">
+                    <div className="font-extrabold text-[11.5px] leading-snug">{englishName}</div>
+                    <div className="flex justify-between font-bold text-[10.5px]">
+                      <span>Ret: {qtyStr} @ {formatReceiptAmount2(ret.unit_price)}</span>
+                      <span className="font-black">-Rs. {formatReceiptAmount2(ret.return_amount)}</span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         {/* Financial Summary */}
         <div className="pt-1 mb-2 text-[11px] space-y-0.5">
           {isDuplicate ? (
@@ -262,10 +271,27 @@ export const ReceiptPrinter = forwardRef<HTMLDivElement, ReceiptProps>(
                   <span>+ Rs. {slipCharges.toLocaleString()}</span>
                 </div>
               )}
-              <div className="flex justify-between font-extrabold text-sm border-t border-b border-black py-1 my-1">
-                <span>TOTAL / کل رقم:</span>
-                <span>Rs. ${Math.abs(totalAmount).toLocaleString()}</span>
-              </div>
+              {hasReturns ? (
+                <>
+                  <div className="flex justify-between font-bold border-t border-dashed border-black pt-1">
+                    <span>Gross Total:</span>
+                    <span>Rs. {formatReceiptAmount2(returnsSummary.grossTotal)}</span>
+                  </div>
+                  <div className="flex justify-between font-extrabold">
+                    <span>Less: Returned Amount:</span>
+                    <span>-Rs. {formatReceiptAmount2(returnsSummary.totalReturnedAmount)}</span>
+                  </div>
+                  <div className="flex justify-between font-extrabold text-sm border-t border-b border-black py-1 my-1">
+                    <span>Net Total:</span>
+                    <span>Rs. {formatReceiptAmount2(returnsSummary.netTotalAfterReturn)}</span>
+                  </div>
+                </>
+              ) : (
+                <div className="flex justify-between font-extrabold text-sm border-t border-b border-black py-1 my-1">
+                  <span>TOTAL / کل رقم:</span>
+                  <span>Rs. {Math.abs(totalAmount).toLocaleString()}</span>
+                </div>
+              )}
             </>
           ) : (
             <>
@@ -291,10 +317,27 @@ export const ReceiptPrinter = forwardRef<HTMLDivElement, ReceiptProps>(
                   <span>+ Rs. {slipCharges.toLocaleString()}</span>
                 </div>
               )}
-              <div className="flex justify-between font-extrabold text-sm border-t border-b border-black py-1 my-1">
-                <span>{isRefund ? 'REFUND DUE / قابل واپسی:' : 'NET PAYABLE / خالص قابل ادا:'}</span>
-                <span>Rs. {Math.abs(totalAmount).toLocaleString()}</span>
-              </div>
+              {hasReturns ? (
+                <>
+                  <div className="flex justify-between font-bold border-t border-dashed border-black pt-1">
+                    <span>Gross Total:</span>
+                    <span>Rs. {formatReceiptAmount2(returnsSummary.grossTotal)}</span>
+                  </div>
+                  <div className="flex justify-between font-extrabold">
+                    <span>Less: Returned Amount:</span>
+                    <span>-Rs. {formatReceiptAmount2(returnsSummary.totalReturnedAmount)}</span>
+                  </div>
+                  <div className="flex justify-between font-extrabold text-sm border-t border-b border-black py-1 my-1">
+                    <span>Net Total:</span>
+                    <span>Rs. {formatReceiptAmount2(returnsSummary.netTotalAfterReturn)}</span>
+                  </div>
+                </>
+              ) : (
+                <div className="flex justify-between font-extrabold text-sm border-t border-b border-black py-1 my-1">
+                  <span>{isRefund ? 'REFUND DUE / قابل واپسی:' : 'NET PAYABLE / خالص قابل ادا:'}</span>
+                  <span>Rs. {Math.abs(totalAmount).toLocaleString()}</span>
+                </div>
+              )}
               {!isRefund && (
                 <>
                   {isSplit ? (

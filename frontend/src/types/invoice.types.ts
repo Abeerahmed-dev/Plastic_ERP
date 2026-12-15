@@ -3,6 +3,10 @@ export interface InvoiceItem {
   invoice_id: string;
   product_id: string;
   size?: string;
+  product_size?: string;
+  size_variant?: string;
+  base_unit?: string;
+  selected_unit?: string;
   quantity: string | number;
   unit_price: string | number;
   total_price: string | number;
@@ -11,9 +15,36 @@ export interface InvoiceItem {
   product_code?: string;
 }
 
+export interface InvoiceReturnedItemSummary {
+  product_id: string;
+  product_name: string;
+  name_urdu?: string | null;
+  category?: string | null;
+  size_variant: string;
+  size?: string;
+  base_unit?: string;
+  selected_unit?: string;
+  returned_qty: number;
+  unit_price: number;
+  return_amount: number;
+  credit_note_number?: string | null;
+}
+
+export interface InvoiceReturnsSummary {
+  has_returns: boolean;
+  returned_items: InvoiceReturnedItemSummary[];
+  gross_total?: number;
+  original_grand_total?: number;
+  total_returned_amount: number;
+  net_total_after_return: number;
+  net_final_total?: number;
+}
+
 export interface Invoice {
   id: string;
   customer_id: string;
+  customer_type?: 'CASH' | 'CREDIT';
+  is_walk_in?: boolean;
   walk_in_customer_name?: string | null;
   customer_name?: string;
   customer_code?: string;
@@ -45,6 +76,15 @@ export interface Invoice {
   updated_at: string;
   items?: InvoiceItem[];
   credit_notes?: Invoice[];
+  grand_total?: number;
+  original_grand_total?: number;
+  original_total?: number;
+  total_returned_amount?: number;
+  linked_returns_total?: number;
+  net_final_total?: number;
+  net_invoice_total?: number;
+  net_total?: number;
+  returns_summary?: InvoiceReturnsSummary;
 }
 
 export interface CreateInvoiceItemData {

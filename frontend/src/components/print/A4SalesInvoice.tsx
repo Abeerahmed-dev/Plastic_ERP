@@ -88,17 +88,27 @@ export const A4SalesInvoice: React.FC<A4SalesInvoiceProps> = ({ data }) => {
   const statusUpper = (data.status || 'UNPAID').toUpperCase();
 
   const childReturns = (isPurchase ? (data.linked_debit_notes || data.credit_notes) : data.credit_notes) || [];
-  const totalReturnedAmount = data.linked_returns_total !== undefined
-    ? Number(data.linked_returns_total)
-    : childReturns.reduce((acc: number, cn: any) => acc + Math.abs(Number(cn.total_amount || 0)), 0);
+  const round2 = (n: number) => Math.round(n * 100) / 100;
+  const originalGrandTotal = round2(Number(
+    data.original_grand_total ?? data.grand_total ?? data.original_total ?? data.total_amount ?? 0
+  ));
+  const totalReturnedAmount = round2(
+    data.total_returned_amount !== undefined
+      ? Number(data.total_returned_amount)
+      : data.linked_returns_total !== undefined
+        ? Number(data.linked_returns_total)
+        : childReturns.reduce((acc: number, cn: any) => acc + Math.abs(Number(cn.total_amount || 0)), 0)
+  );
 
-  const netFinalInvoiceTotal = data.net_invoice_total !== undefined
-    ? Number(data.net_invoice_total)
-    : Math.round((totalAmount - totalReturnedAmount) * 100) / 100;
+  const netFinalInvoiceTotal = round2(
+    data.net_final_total !== undefined
+      ? Number(data.net_final_total)
+      : Math.max(0, originalGrandTotal - totalReturnedAmount)
+  );
 
   const balanceDue = data.balance_due !== undefined
     ? Number(data.balance_due)
-    : Math.round((netFinalInvoiceTotal - paidAmount) * 100) / 100;
+    : round2(netFinalInvoiceTotal - paidAmount);
 
   const isDuplicate = Boolean(
     data.isDuplicate ||

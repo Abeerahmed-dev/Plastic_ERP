@@ -1,15 +1,42 @@
 import db from '../../db/knex';
 import { Knex } from 'knex';
-import { CreateInvoiceInput } from './invoices.schemas';
+import { CreateInvoiceInput, CreateSalesReturnInput } from './invoices.schemas';
 import { estimateOverdraftCogs, getLatestMarketBatchPrice } from '../../shared/overdraftPricing';
 import { ValidationError, NotFoundError, ConflictError } from '../../shared/errors';
 import { isPcsUnit, isWholeNumberQty, normalizeProductUnit } from '../../shared/productUnit';
 import { generateCustomerCode } from '../customers/customers.repository';
+import { WALKIN_CUSTOMER_PHONE } from '../../db/seeds/06_walkin_customer';
+import { getBankAccountBalance, getCashDrawerBalance } from '../bank-accounts/bank-accounts.repository';
 import {
   enrichCustomerContraRows,
   recordDirectToSupplierContraPayment,
   reverseDirectToSupplierContraPayments,
 } from '../payments/tripartite-contra.helper';
+
+export function isWalkInCustomer(
+  customer?: {
+    id?: string;
+    name?: string | null;
+    code?: string | null;
+    phone?: string | null;
+    customer_type?: string | null;
+    is_walk_in?: boolean | null;
+  } | null,
+  parentInvoice?: { walk_in_customer_name?: string | null } | null
+): boolean {
+  if (!customer) return false;
+  if (Boolean(customer.is_walk_in)) return true;
+  if (parentInvoice?.walk_in_customer_name && String(parentInvoice.walk_in_customer_name).trim() !== '') {
+    return true;
+  }
+  const code = String(customer.code || '').trim().toUpperCase();
+  const name = String(customer.name || '').trim().toLowerCase();
+  const phone = String(customer.phone || '').trim();
+  if (code === 'WALK-IN' || code === 'CUST-WALKIN') return true;
+  if (phone === WALKIN_CUSTOMER_PHONE || phone === '0000000000') return true;
+  if (name.includes('walk-in') || name.includes('walk in')) return true;
+  return false;
+}
 
 export interface InvoiceRow {
   id: string;
@@ -802,10 +829,30 @@ export async function generateNextCreditNoteNumber(trx?: Knex.Transaction | Knex
 }
 
 export async function getInvoiceReturnSummary(parentInvoiceId: string) {
-  const parentInvoice = await db('sales_invoices').where('id', parentInvoiceId).first();
+  const parentInvoice = await db('sales_invoices as si')
+    .leftJoin('customers as c', 'si.customer_id', 'c.id')
+    .where('si.id', parentInvoiceId)
+    .select(
+      'si.*',
+      'c.name as customer_name',
+      'c.code as customer_code',
+      'c.phone as customer_phone',
+      'c.customer_type as customer_type'
+    )
+    .first();
   if (!parentInvoice) {
-    throw new Error('Parent sales invoice not found.');
+    throw new NotFoundError('Parent sales invoice');
   }
+
+  parentInvoice.is_walk_in = isWalkInCustomer(
+    {
+      name: parentInvoice.customer_name,
+      code: parentInvoice.customer_code,
+      phone: parentInvoice.customer_phone,
+      customer_type: parentInvoice.customer_type,
+    },
+    parentInvoice
+  );
 
   const parentItems = await db('sales_invoice_items as sii')
     .join('products as p', 'sii.product_id', 'p.id')
@@ -822,6 +869,7 @@ export async function getInvoiceReturnSummary(parentInvoiceId: string) {
       'p.name as product_name',
       'p.code as product_code',
       'p.size as product_size',
+      'p.size as size_variant',
       'p.base_unit as base_unit'
     );
 
@@ -1184,26 +1232,65 @@ export async function restoreInventoryBucketsLifo(
 
 export async function processSalesReturn(
   parentInvoiceId: string,
-  input: { return_reason: string; items: { product_id: string; return_quantity: number }[] },
+  input: Pick<CreateSalesReturnInput, 'return_reason' | 'items' | 'refund_mode' | 'bank_account_id'>,
   userId?: string
 ) {
+  const round2 = (n: number) => Math.round(n * 100) / 100;
+
   return await db.transaction(async (trx) => {
-    const parentInvoice = await trx('sales_invoices').where('id', parentInvoiceId).first();
+    const parentInvoice = await trx('sales_invoices')
+      .where('id', parentInvoiceId)
+      .forUpdate()
+      .first();
     if (!parentInvoice) {
-      throw new Error('Parent sales invoice not found.');
+      throw new NotFoundError('Parent sales invoice');
     }
     if (parentInvoice.invoice_type === 'CREDIT_NOTE') {
-      throw new Error('Cannot process return against a Credit Note.');
+      throw new ValidationError('Cannot process return against a Credit Note.');
+    }
+
+    const customer = await trx('customers').where('id', parentInvoice.customer_id).first();
+    const isWalkIn = isWalkInCustomer(customer, parentInvoice);
+
+    let effectiveRefundMode: 'LEDGER_ADJUSTMENT' | 'CASH' | 'BANK';
+    let targetBankAccount: any = null;
+
+    if (isWalkIn) {
+      const requestedMode = input.refund_mode || 'CASH';
+      if (requestedMode === 'LEDGER_ADJUSTMENT') {
+        throw new ValidationError(
+          'Walk-in customers cannot use LEDGER_ADJUSTMENT. Refund must be issued immediately via CASH or BANK.'
+        );
+      }
+      effectiveRefundMode = requestedMode;
+
+      if (effectiveRefundMode === 'BANK') {
+        const rawBankId = input.bank_account_id ? String(input.bank_account_id).trim() : '';
+        if (!rawBankId) {
+          throw new ValidationError('bank_account_id is required when refund_mode is BANK.');
+        }
+        targetBankAccount = await trx('bank_accounts')
+          .where('id', rawBankId)
+          .forUpdate()
+          .first();
+        if (!targetBankAccount || targetBankAccount.is_active === false) {
+          throw new ValidationError('Selected bank account not found or inactive.');
+        }
+      }
+    } else {
+      // Named / Credit Customer: preserve existing LEDGER_ADJUSTMENT behavior
+      effectiveRefundMode = 'LEDGER_ADJUSTMENT';
     }
 
     const parentItems = await trx('sales_invoice_items as sii')
       .join('products as p', 'sii.product_id', 'p.id')
       .where('sii.invoice_id', parentInvoiceId)
-      .select('sii.*', 'p.name as product_name', 'p.rolling_avg_cost_per_kg', 'p.base_unit');
+      .select('sii.*', 'p.name as product_name', 'p.size as product_size', 'p.rolling_avg_cost_per_kg', 'p.base_unit');
 
     const existingReturns = await trx('sales_invoices as si')
       .join('sales_invoice_items as sii', 'si.id', 'sii.invoice_id')
       .where('si.parent_invoice_id', parentInvoiceId)
+      .whereNotIn('si.status', ['CANCELLED', 'VOID'])
       .select('sii.product_id', trx.raw('SUM(ABS(sii.quantity)) as total_returned_qty'))
       .groupBy('sii.product_id');
 
@@ -1214,13 +1301,14 @@ export async function processSalesReturn(
 
     let totalCreditAmount = 0;
     const itemsToInsert: any[] = [];
+    const effectiveReturnReason = (input.return_reason && input.return_reason.trim()) || 'Sales Return';
 
     for (const itemInput of input.items) {
       if (itemInput.return_quantity <= 0) continue;
 
       const parentItem = parentItems.find((p) => p.product_id === itemInput.product_id);
       if (!parentItem) {
-        throw new Error(`Product ${itemInput.product_id} was not billed on the parent invoice.`);
+        throw new ValidationError(`Product ${itemInput.product_id} was not billed on the parent invoice.`);
       }
 
       if (isPcsUnit(parentItem.base_unit) && !isWholeNumberQty(Number(itemInput.return_quantity))) {
@@ -1239,10 +1327,10 @@ export async function processSalesReturn(
 
       const unitMultiplier = Number(parentItem.actual_weight_per_unit || 1.0);
       const returnKg = itemInput.return_quantity * unitMultiplier;
-      const unitPrice = Math.round(Number(parentItem.unit_price || 0) * 100) / 100;
-      const lineTotal = Math.round((itemInput.return_quantity * unitPrice) * 100) / 100;
+      const unitPrice = round2(Number(parentItem.unit_price || 0));
+      const lineTotal = round2(itemInput.return_quantity * unitPrice);
 
-      totalCreditAmount = Math.round((totalCreditAmount + lineTotal) * 100) / 100;
+      totalCreditAmount = round2(totalCreditAmount + lineTotal);
 
       // Restock the product in inventory total
       await trx('products')
@@ -1274,15 +1362,15 @@ export async function processSalesReturn(
         transaction_type: 'RETURN',
         quantity_kg: returnKg,
         unit_cost: restoredUnitCost,
-        total_asset_value: Math.round(totalRestoredCogs * 100) / 100,
+        total_asset_value: round2(totalRestoredCogs),
         capital_equity_value: 0,
-        notes: `Sales Return Credit Note (Parent: ${parentInvoice.invoice_number}) - Reason: ${input.return_reason}`,
+        notes: `Sales Return Credit Note (Parent: ${parentInvoice.invoice_number}) - Reason: ${effectiveReturnReason}`,
         created_by: userId,
       });
 
       itemsToInsert.push({
         product_id: itemInput.product_id,
-        size: parentItem.size || 'Standard',
+        size: (parentItem.product_size && String(parentItem.product_size).trim()) || parentItem.size || 'Standard',
         batch_id: primaryBatchId,
         quantity: -Math.abs(itemInput.return_quantity),
         selected_unit: parentItem.selected_unit || 'KG',
@@ -1291,34 +1379,56 @@ export async function processSalesReturn(
         applied_cogs_per_kg: restoredUnitCost,
         unit_price: unitPrice,
         total_price: -Math.abs(lineTotal),
-        actual_cogs: -Math.round(Math.abs(totalRestoredCogs) * 100) / 100,
+        actual_cogs: -round2(Math.abs(totalRestoredCogs)),
       });
-
     }
 
     if (itemsToInsert.length === 0) {
-      throw new Error('At least one item must have a return quantity greater than 0.');
+      throw new ValidationError('At least one item must have a return quantity greater than 0.');
+    }
+
+    // Enforce liquidity sufficiency before posting Walk-in immediate refund
+    if (isWalkIn && totalCreditAmount > 0) {
+      if (effectiveRefundMode === 'CASH') {
+        const cashBal = await getCashDrawerBalance(trx);
+        if (cashBal < totalCreditAmount - 0.001) {
+          throw new ValidationError(
+            `Insufficient Cash in Drawer balance for refund (Available: Rs. ${cashBal.toFixed(2)}, Required: Rs. ${totalCreditAmount.toFixed(2)}).`
+          );
+        }
+      } else if (effectiveRefundMode === 'BANK' && targetBankAccount) {
+        const bankBal = await getBankAccountBalance(targetBankAccount.id, trx);
+        if (bankBal < totalCreditAmount - 0.001) {
+          throw new ValidationError(
+            `Insufficient bank account balance for refund (Available: Rs. ${bankBal.toFixed(2)}, Required: Rs. ${totalCreditAmount.toFixed(2)}).`
+          );
+        }
+      }
     }
 
     const creditNoteNumber = await generateNextCreditNoteNumber(trx);
+    const txDate = new Date().toISOString().split('T')[0];
 
-    // Insert Credit Note Invoice (paid_amount = 0 creates store credit balance for customer)
+    // Insert Credit Note Invoice (for credit customers paid_amount = 0 reduces receivable / creates advance;
+    // for walk-in customers, an immediate Cash/Bank refund payment row offsets the credit note so advance stays 0)
     const [creditNote] = await trx('sales_invoices')
       .insert({
         customer_id: parentInvoice.customer_id,
         invoice_number: creditNoteNumber,
         parent_invoice_id: parentInvoiceId,
         invoice_type: 'CREDIT_NOTE',
-        return_reason: input.return_reason,
-        date: new Date().toISOString().split('T')[0],
+        return_reason: effectiveReturnReason,
+        date: txDate,
         due_date: null,
-        subtotal: -Math.round(Math.abs(totalCreditAmount) * 100) / 100,
+        subtotal: -round2(Math.abs(totalCreditAmount)),
         discount: 0,
         slip_charges: 0,
-        total_amount: -Math.round(Math.abs(totalCreditAmount) * 100) / 100,
+        total_amount: -round2(Math.abs(totalCreditAmount)),
         paid_amount: 0,
-        status: 'UNPAID',
-        notes: `Credit Note against ${parentInvoice.invoice_number} — Reason: ${input.return_reason}`,
+        status: isWalkIn ? 'PAID' : 'UNPAID',
+        notes: isWalkIn
+          ? `Credit Note against ${parentInvoice.invoice_number} (Immediate ${effectiveRefundMode} Refund) — Reason: ${effectiveReturnReason}`
+          : `Credit Note against ${parentInvoice.invoice_number} — Reason: ${effectiveReturnReason}`,
         created_by: userId,
       })
       .returning('*');
@@ -1329,6 +1439,93 @@ export async function processSalesReturn(
     }));
 
     await trx('sales_invoice_items').insert(finalItems);
+
+    let refundPaymentId: string | null = null;
+    let updatedParentPaidAmount = round2(Number(parentInvoice.paid_amount || 0));
+
+    // Walk-in Customer Immediate Cash or Bank Refund (never leaves phantom advance balance)
+    if (isWalkIn && totalCreditAmount > 0) {
+      const refundAmount = round2(Math.abs(totalCreditAmount));
+      const refundDescription = `Sales Return Refund - Inv #${parentInvoice.invoice_number}`;
+      const refundPaymentNumber = `RFD-${creditNoteNumber}`;
+
+      const hasLinkedInvoiceId = await trx.schema.hasColumn('customer_payments', 'linked_invoice_id');
+      const hasPaymentType = await trx.schema.hasColumn('customer_payments', 'payment_type');
+
+      const refundPmtPayload: Record<string, any> = {
+        customer_id: parentInvoice.customer_id,
+        invoice_id: null,
+        payment_number: refundPaymentNumber,
+        payment_date: txDate,
+        amount: -refundAmount,
+        payment_method: effectiveRefundMode === 'BANK' ? 'BANK_TRANSFER' : 'CASH_REFUND',
+        bank_account_id: effectiveRefundMode === 'BANK' ? targetBankAccount.id : null,
+        notes: refundDescription,
+        cheque_status: 'CLEARED',
+        created_by: userId || null,
+      };
+      if (hasLinkedInvoiceId) {
+        refundPmtPayload.linked_invoice_id = parentInvoiceId;
+      }
+      if (hasPaymentType) {
+        refundPmtPayload.payment_type = 'CASH_REFUND';
+      }
+
+      const [refundPmt] = await trx('customer_payments')
+        .insert(refundPmtPayload)
+        .returning('*');
+      refundPaymentId = refundPmt?.id || null;
+
+      if (effectiveRefundMode === 'CASH') {
+        const hasCdl = await trx.schema.hasTable('cash_drawer_ledger');
+        if (hasCdl) {
+          const hasSourceType = await trx.schema.hasColumn('cash_drawer_ledger', 'source_type');
+          const cdlPayload: Record<string, any> = {
+            type: 'OUTFLOW',
+            amount: refundAmount,
+            reference_id: creditNote.id,
+            description: refundDescription,
+            transaction_date: txDate,
+            created_by: userId || null,
+          };
+          if (hasSourceType) {
+            cdlPayload.source_type = 'SALES_RETURN';
+          }
+          await trx('cash_drawer_ledger').insert(cdlPayload);
+        }
+      } else if (effectiveRefundMode === 'BANK' && targetBankAccount) {
+        await trx('bank_accounts')
+          .where('id', targetBankAccount.id)
+          .decrement('current_balance', refundAmount);
+
+        const hasBankTx = await trx.schema.hasTable('bank_transactions');
+        if (hasBankTx) {
+          const hasTxType = await trx.schema.hasColumn('bank_transactions', 'transaction_type');
+          const hasSource = await trx.schema.hasColumn('bank_transactions', 'source');
+          const hasSourceType = await trx.schema.hasColumn('bank_transactions', 'source_type');
+          const hasRefId = await trx.schema.hasColumn('bank_transactions', 'reference_id');
+
+          const bankTxPayload: Record<string, any> = {
+            bank_account_id: targetBankAccount.id,
+            type: 'OUTFLOW',
+            amount: refundAmount,
+            description: refundDescription,
+            transaction_date: txDate,
+            category: 'SALES_RETURN',
+            created_by: userId || null,
+          };
+          if (hasTxType) bankTxPayload.transaction_type = 'WITHDRAWAL';
+          if (hasSource) bankTxPayload.source = 'SALES_RETURN';
+          if (hasSourceType) bankTxPayload.source_type = 'SALES_RETURN';
+          if (hasRefId) bankTxPayload.reference_id = creditNote.id;
+
+          await trx('bank_transactions').insert(bankTxPayload);
+        }
+      }
+
+      // Reduce parent invoice retained paid_amount by the immediately refunded amount
+      updatedParentPaidAmount = Math.max(0, round2(updatedParentPaidAmount - refundAmount));
+    }
 
     // Ensure balance_due and has_returns columns exist on sales_invoices
     const hasBalanceDue = await trx.schema.hasColumn('sales_invoices', 'balance_due');
@@ -1346,18 +1543,46 @@ export async function processSalesReturn(
       });
     }
 
-    // Flag parent invoice that it has returns without mutating total_amount (which causes double-deduction)
+    // Compute updated total returned & net final total without mutating parent total_amount
+    const allReturnsSumRow = await trx('sales_invoices')
+      .where('parent_invoice_id', parentInvoiceId)
+      .where(function () {
+        this.where('invoice_type', 'CREDIT_NOTE')
+          .orWhere('invoice_type', 'RETURN')
+          .orWhere('invoice_number', 'like', 'CN-%');
+      })
+      .whereNotIn('status', ['CANCELLED', 'VOID'])
+      .select(trx.raw('COALESCE(SUM(ABS(CAST(total_amount AS NUMERIC))), 0) as total_returned'))
+      .first();
+
+    const cumulativeReturned = round2(Number((allReturnsSumRow as any)?.total_returned || totalCreditAmount));
+    const parentOriginalTotal = round2(Number(parentInvoice.total_amount || 0));
+    const newNetFinalTotal = round2(Math.max(0, parentOriginalTotal - cumulativeReturned));
+    const newParentBalanceDue = round2(newNetFinalTotal - updatedParentPaidAmount);
+
+    // Flag parent invoice that it has returns without mutating total_amount
     const parentUpdatePayload: Record<string, any> = {
       updated_at: new Date(),
     };
     if (hasReturnsCol) {
       parentUpdatePayload.has_returns = true;
     }
+    if (hasBalanceDue) {
+      parentUpdatePayload.balance_due = newParentBalanceDue;
+    }
+    if (isWalkIn) {
+      parentUpdatePayload.paid_amount = updatedParentPaidAmount;
+    }
     await trx('sales_invoices')
       .where('id', parentInvoiceId)
       .update(parentUpdatePayload);
 
-    return creditNote;
+    return {
+      ...creditNote,
+      refund_mode: effectiveRefundMode,
+      bank_account_id: targetBankAccount ? targetBankAccount.id : null,
+      refund_payment_id: refundPaymentId,
+    };
   });
 }
 
@@ -1568,19 +1793,14 @@ export async function findAllInvoices(filter?: { created_by?: string; is_pos_onl
   }
 
   return rows.map((r) => {
+    const round2 = (n: number) => Math.round(n * 100) / 100;
     const hasReturnsFlag = Boolean((r as any).has_returns);
-    const returned_total = creditNotesTotalByInvoice.get(r.id) || 0;
-    const net_invoice_total = hasReturnsFlag
-      ? Number(r.total_amount || 0)
-      : Math.round((Number(r.total_amount || 0) - returned_total) * 100) / 100;
-    const original_total = hasReturnsFlag
-      ? Math.round((Number(r.total_amount || 0) + returned_total) * 100) / 100
-      : Number(r.total_amount || 0);
-    const amount_paid = Number(r.paid_amount || r.amount_paid || 0);
+    const original_grand_total = round2(Number(r.total_amount || 0));
+    const total_returned_amount = round2(creditNotesTotalByInvoice.get(r.id) || 0);
+    const net_final_total = round2(Math.max(0, original_grand_total - total_returned_amount));
+    const amount_paid = round2(Number(r.paid_amount || r.amount_paid || 0));
     // CRITICAL: True net balance without Math.max(0, ...). Allow negative numbers for OVERPAID state.
-    const balance_due = (r.balance_due !== undefined && r.balance_due !== null)
-      ? Number(r.balance_due)
-      : Math.round((net_invoice_total - amount_paid) * 100) / 100;
+    const balance_due = round2(net_final_total - amount_paid);
     const payments = paymentsByInvoice.get(r.id) || [];
     const credit_notes = creditNotesByInvoice.get(r.id) || [];
 
@@ -1592,13 +1812,17 @@ export async function findAllInvoices(filter?: { created_by?: string; is_pos_onl
 
     return {
       ...r,
-      has_returns: hasReturnsFlag || returned_total > 0,
+      has_returns: hasReturnsFlag || total_returned_amount > 0,
       status: dynamicStatus,
-      total_amount: net_invoice_total,
-      original_total,
-      linked_returns_total: returned_total,
-      net_total: net_invoice_total,
-      net_invoice_total: net_invoice_total,
+      total_amount: net_final_total,
+      grand_total: original_grand_total,
+      original_grand_total,
+      original_total: original_grand_total,
+      total_returned_amount,
+      linked_returns_total: total_returned_amount,
+      net_final_total,
+      net_total: net_final_total,
+      net_invoice_total: net_final_total,
       paid_amount: amount_paid,
       amount_paid: amount_paid,
       balance_due,
@@ -1637,6 +1861,7 @@ export async function findInvoiceById(id: string) {
       'c.code as customer_code',
       'c.phone as customer_phone',
       'c.city as customer_city',
+      'c.customer_type as customer_type',
       'u.name as created_by_name',
       'r.name as created_by_role'
     )
@@ -1644,6 +1869,18 @@ export async function findInvoiceById(id: string) {
 
   if (!invoice) return null;
 
+  invoice.is_walk_in = isWalkInCustomer(
+    {
+      name: invoice.customer_name,
+      code: invoice.customer_code,
+      phone: invoice.customer_phone,
+      customer_type: invoice.customer_type,
+    },
+    invoice
+  );
+
+  const round2 = (n: number) => Math.round(n * 100) / 100;
+  const rawDbTotalAmount = round2(Number(invoice.total_amount || 0));
   const amount_paid = Number(invoice.paid_amount || invoice.amount_paid || 0);
 
   // Fetch child credit notes if any exist against this parent invoice
@@ -1665,7 +1902,7 @@ export async function findInvoiceById(id: string) {
 
   const credit_notes = await Promise.all(
     creditNotesRows.map(async (cn) => {
-      const cnItems = await db('sales_invoice_items as sii')
+      const cnItemsRaw = await db('sales_invoice_items as sii')
         .join('products as p', 'sii.product_id', 'p.id')
         .leftJoin('categories as c', 'p.category_id', 'c.id')
         .where('sii.invoice_id', cn.id)
@@ -1675,34 +1912,94 @@ export async function findInvoiceById(id: string) {
           'p.name_urdu as product_name_urdu',
           'p.code as product_code',
           'p.size as product_size',
+          'p.size as size_variant',
+          'p.base_unit as base_unit',
           'c.name as category'
         );
+      const cnItems = cnItemsRaw.map((ci: any) => {
+        const resolvedSize =
+          (ci.product_size && String(ci.product_size).trim()) ||
+          (ci.size_variant && String(ci.size_variant).trim()) ||
+          (ci.size && String(ci.size).trim()) ||
+          'Standard';
+        return {
+          ...ci,
+          size: resolvedSize,
+          product_size: resolvedSize,
+          size_variant: resolvedSize,
+          base_unit: normalizeProductUnit(ci.base_unit),
+          selected_unit: isPcsUnit(ci.base_unit) ? 'PCS' : (ci.selected_unit || 'KG'),
+        };
+      });
       return { ...cn, items: cnItems };
     })
   );
 
-  const returned_total = (credit_notes || []).reduce(
-    (sum: number, cn: any) => sum + Math.abs(Number(cn.total_amount || 0)),
-    0
+  // Build read-only returns_summary payload for POS / invoice receipt display
+  const returned_items = (credit_notes || []).flatMap((cn: any) =>
+    (cn.items || []).map((ci: any) => {
+      const returnedQty = round2(Math.abs(Number(ci.quantity || 0)));
+      const unitPrice = round2(Math.abs(Number(ci.unit_price || 0)));
+      const rawReturnAmount =
+        ci.total_price !== undefined && ci.total_price !== null
+          ? Math.abs(Number(ci.total_price))
+          : returnedQty * unitPrice;
+      const returnAmount = round2(rawReturnAmount);
+      const resolvedSize =
+        (ci.size_variant && String(ci.size_variant).trim()) ||
+        (ci.product_size && String(ci.product_size).trim()) ||
+        (ci.size && String(ci.size).trim()) ||
+        'Standard';
+      return {
+        product_id: ci.product_id,
+        product_name: ci.product_name || 'Item',
+        name_urdu: ci.product_name_urdu || ci.name_urdu || null,
+        category: ci.category || null,
+        size_variant: resolvedSize,
+        size: resolvedSize,
+        base_unit: normalizeProductUnit(ci.base_unit),
+        selected_unit: isPcsUnit(ci.base_unit) ? 'PCS' : (ci.selected_unit || 'KG'),
+        returned_qty: returnedQty,
+        unit_price: unitPrice,
+        return_amount: returnAmount,
+        credit_note_number: cn.invoice_number || null,
+      };
+    })
   );
-  const hasReturnsFlag = Boolean((invoice as any).has_returns);
-  const net_invoice_total = hasReturnsFlag
-    ? Number(invoice.total_amount || 0)
-    : Math.round((Number(invoice.total_amount || 0) - returned_total) * 100) / 100;
-  const original_total_calc = hasReturnsFlag
-    ? Math.round((Number(invoice.total_amount || 0) + returned_total) * 100) / 100
-    : Number(invoice.total_amount || 0);
-  // CRITICAL: Do NOT use Math.max(0, ...). Allow negative numbers for OVERPAID state.
-  const balance_due = (invoice.balance_due !== undefined && invoice.balance_due !== null)
-    ? Number(invoice.balance_due)
-    : Math.round((net_invoice_total - amount_paid) * 100) / 100;
+  const total_returned_amount = round2(
+    (credit_notes || []).reduce(
+      (sum: number, cn: any) => sum + Math.abs(Number(cn.total_amount || 0)),
+      0
+    )
+  );
+  const original_grand_total = rawDbTotalAmount;
+  const isCreditNoteSelf = invoice.invoice_type === 'CREDIT_NOTE' || original_grand_total < 0;
+  const net_final_total = isCreditNoteSelf
+    ? original_grand_total
+    : round2(Math.max(0, original_grand_total - total_returned_amount));
+  const returns_summary = {
+    has_returns: returned_items.length > 0 || total_returned_amount > 0,
+    returned_items,
+    gross_total: original_grand_total,
+    original_grand_total,
+    total_returned_amount,
+    net_total_after_return: net_final_total,
+    net_final_total,
+  };
 
-  invoice.has_returns = hasReturnsFlag || returned_total > 0;
-  invoice.total_amount = net_invoice_total;
-  invoice.original_total = original_total_calc;
-  invoice.linked_returns_total = returned_total;
-  invoice.net_total = net_invoice_total;
-  invoice.net_invoice_total = net_invoice_total;
+  const hasReturnsFlag = Boolean((invoice as any).has_returns);
+  // CRITICAL: Do NOT use Math.max(0, ...). Allow negative numbers for OVERPAID state.
+  const balance_due = round2(net_final_total - amount_paid);
+
+  invoice.has_returns = hasReturnsFlag || total_returned_amount > 0;
+  invoice.total_amount = net_final_total;
+  invoice.original_grand_total = original_grand_total;
+  invoice.original_total = original_grand_total;
+  invoice.total_returned_amount = total_returned_amount;
+  invoice.linked_returns_total = total_returned_amount;
+  invoice.net_final_total = net_final_total;
+  invoice.net_total = net_final_total;
+  invoice.net_invoice_total = net_final_total;
   invoice.paid_amount = amount_paid;
   invoice.amount_paid = amount_paid;
   invoice.balance_due = balance_due;
@@ -1840,16 +2137,27 @@ export async function findInvoiceById(id: string) {
       'p.name_urdu as product_name_urdu',
       'p.code as product_code',
       'p.size as product_size',
+      'p.size as size_variant',
       'p.base_unit as base_unit',
       'c.name as category',
       'c.bag_weight_kg as category_bag_weight_kg'
     );
 
-  const normalizedItems = items.map((item: any) => ({
-    ...item,
-    base_unit: normalizeProductUnit(item.base_unit),
-    selected_unit: isPcsUnit(item.base_unit) ? 'PCS' : (item.selected_unit || 'KG'),
-  }));
+  const normalizedItems = items.map((item: any) => {
+    const resolvedSize =
+      (item.product_size && String(item.product_size).trim()) ||
+      (item.size_variant && String(item.size_variant).trim()) ||
+      (item.size && String(item.size).trim()) ||
+      'Standard';
+    return {
+      ...item,
+      size: resolvedSize,
+      product_size: resolvedSize,
+      size_variant: resolvedSize,
+      base_unit: normalizeProductUnit(item.base_unit),
+      selected_unit: isPcsUnit(item.base_unit) ? 'PCS' : (item.selected_unit || 'KG'),
+    };
+  });
 
   const pending_deliveries = await db('pending_deliveries as pd')
     .join('products as p', 'pd.product_id', 'p.id')
@@ -1861,7 +2169,17 @@ export async function findInvoiceById(id: string) {
     )
     .orderBy('pd.created_at', 'asc');
 
-  return { ...invoice, items: normalizedItems, credit_notes, pending_deliveries };
+  return {
+    ...invoice,
+    grand_total: original_grand_total,
+    original_grand_total,
+    total_returned_amount,
+    net_final_total,
+    returns_summary,
+    items: normalizedItems,
+    credit_notes,
+    pending_deliveries,
+  };
 }
 
 export async function getPendingDeliveries(query?: { status?: string; product_id?: string }) {

@@ -12,7 +12,7 @@ import { recordDirectToSupplierContraPayment } from '../payments/tripartite-cont
 
 export async function processPOSCheckout(
   userId: string,
-  items: { product_id: string; quantity: number; selected_unit?: string; unit_price?: number; price?: number }[],
+  items: { product_id: string; quantity: number; selected_unit?: string; size?: string; size_variant?: string; unit_price?: number; price?: number }[],
   discount: number,
   _userRole?: string,
   customerId?: string,
@@ -36,9 +36,32 @@ export async function processPOSCheckout(
         .first();
 
       if (existingInvoice) {
-        const existingItems = await trx('sales_invoice_items')
-          .where({ invoice_id: existingInvoice.id });
-        (existingInvoice as any).items = existingItems;
+        const existingItems = await trx('sales_invoice_items as sii')
+          .leftJoin('products as p', 'sii.product_id', 'p.id')
+          .where('sii.invoice_id', existingInvoice.id)
+          .select(
+            'sii.*',
+            'p.name as product_name',
+            'p.name_urdu as product_name_urdu',
+            'p.code as product_code',
+            'p.size as product_size',
+            'p.size as size_variant',
+            'p.base_unit as base_unit'
+          );
+        (existingInvoice as any).items = existingItems.map((it: any) => {
+          const resolvedSize =
+            (it.product_size && String(it.product_size).trim()) ||
+            (it.size_variant && String(it.size_variant).trim()) ||
+            (it.size && String(it.size).trim()) ||
+            'Standard';
+          return {
+            ...it,
+            size: resolvedSize,
+            product_size: resolvedSize,
+            size_variant: resolvedSize,
+            base_unit: normalizeProductUnit(it.base_unit),
+          };
+        });
         (existingInvoice as any).idempotent_duplicate = true;
         return existingInvoice;
       }
@@ -72,7 +95,7 @@ export async function processPOSCheckout(
     }
 
     let subtotal = 0;
-    const invoiceItemsToInsert = [];
+    const invoiceItemsToInsert: any[] = [];
 
     for (const item of items) {
       // Fetch Product & Category
@@ -83,6 +106,8 @@ export async function processPOSCheckout(
           'p.id',
           'p.name',
           'p.name_urdu',
+          'p.code',
+          'p.size',
           'p.base_unit',
           'p.total_stock_kg',
           'p.cost_price',
@@ -98,6 +123,12 @@ export async function processPOSCheckout(
       if (!product) {
         throw new NotFoundError(`Product ${item.product_id}`);
       }
+
+      const resolvedProductSize =
+        (product.size && String(product.size).trim()) ||
+        (item.size_variant && String(item.size_variant).trim()) ||
+        (item.size && String(item.size).trim()) ||
+        'Standard';
 
       const productBaseUnit = normalizeProductUnit(product.base_unit);
       const rawSelectedUnit = String(item.selected_unit || '').trim();
@@ -164,8 +195,12 @@ export async function processPOSCheckout(
 
         invoiceItemsToInsert.push({
           product_id: item.product_id,
+          product_name: product.name,
+          product_code: product.code || null,
+          base_unit: productBaseUnit,
+          category: product.category || null,
           variant_id: (item as any).variant_id || null,
-          size: (item as any).size || (product as any).size || 'Standard',
+          size: resolvedProductSize,
           batch_id: primaryBatchId,
           quantity: item.quantity,
           requested_qty: 0,
@@ -321,8 +356,12 @@ export async function processPOSCheckout(
 
         invoiceItemsToInsert.push({
           product_id: item.product_id,
+          product_name: product.name,
+          product_code: product.code || null,
+          base_unit: productBaseUnit,
+          category: product.category || null,
           variant_id: (item as any).variant_id || null,
-          size: (item as any).size || product.size || 'Standard',
+          size: resolvedProductSize,
           batch_id: primaryBatchId,
           quantity: item.quantity,
           requested_qty,
@@ -561,7 +600,35 @@ export async function processPOSCheckout(
       }
     }
 
-    (invoice as any).items = insertedDbItems;
+    (invoice as any).items = insertedDbItems.map((dbItem: any, idx: number) => {
+      const meta = invoiceItemsToInsert[idx] as any;
+      const resolvedSize = meta?.size || dbItem.size || 'Standard';
+      return {
+        ...dbItem,
+        product_name: meta?.product_name || null,
+        product_code: meta?.product_code || null,
+        category: meta?.category || null,
+        base_unit: meta?.base_unit || 'KG',
+        size: resolvedSize,
+        product_size: resolvedSize,
+        size_variant: resolvedSize,
+      };
+    });
+    (invoice as any).grand_total = totalAmount;
+    (invoice as any).original_grand_total = totalAmount;
+    (invoice as any).total_returned_amount = 0;
+    (invoice as any).net_final_total = totalAmount;
+    (invoice as any).net_invoice_total = totalAmount;
+    (invoice as any).net_total = totalAmount;
+    (invoice as any).returns_summary = {
+      has_returns: false,
+      returned_items: [],
+      gross_total: totalAmount,
+      original_grand_total: totalAmount,
+      total_returned_amount: 0,
+      net_total_after_return: totalAmount,
+      net_final_total: totalAmount,
+    };
 
     // 4. Create Customer Payment & Liquidity Inflow (Cash in Drawer OR Bank Balance OR Split)
     if (effectiveAmountPaid > 0) {
@@ -933,17 +1000,30 @@ export async function getCashierShiftAudit(userId: string) {
         'sii.net_kg_processed',
         'sii.unit_price',
         'sii.total_price',
+        'sii.size as item_size',
         'p.name as product_name',
         'p.code as product_code',
+        'p.size as product_size',
+        'p.size as size_variant',
         'p.base_unit as base_unit'
       );
 
-    const itemsByInvoiceId: Record<string, typeof items> = {};
+    const itemsByInvoiceId: Record<string, any[]> = {};
     for (const item of items) {
+      const resolvedSize =
+        (item.product_size && String(item.product_size).trim()) ||
+        (item.size_variant && String(item.size_variant).trim()) ||
+        (item.item_size && String(item.item_size).trim()) ||
+        'Standard';
       if (!itemsByInvoiceId[item.invoice_id]) {
         itemsByInvoiceId[item.invoice_id] = [];
       }
-      itemsByInvoiceId[item.invoice_id].push(item);
+      itemsByInvoiceId[item.invoice_id].push({
+        ...item,
+        size: resolvedSize,
+        product_size: resolvedSize,
+        size_variant: resolvedSize,
+      });
     }
 
     invoicesWithItems = invoices.map((inv) => ({
@@ -1101,15 +1181,51 @@ export async function getPosInvoicesList(filter?: { created_by?: string }) {
     )
     .orderBy('si.created_at', 'desc');
 
-  return invoices.map((inv) => ({
-    ...inv,
-    created_by_name: inv.created_by_name || 'System',
-    created_by_role: inv.created_by_role || 'CASHIER',
-    creator: {
-      name: inv.created_by_name || 'System',
-      role: inv.created_by_role || 'CASHIER',
-    },
-  }));
+  const invoiceIds = invoices.map((inv) => inv.id);
+  const returnedTotalByInvoice = new Map<string, number>();
+  if (invoiceIds.length > 0) {
+    const creditNotes = await db('sales_invoices')
+      .whereIn('parent_invoice_id', invoiceIds)
+      .where(function () {
+        this.where('invoice_type', 'CREDIT_NOTE')
+          .orWhere('invoice_type', 'RETURN')
+          .orWhere('invoice_number', 'like', 'CN-%');
+      })
+      .whereNotIn('status', ['CANCELLED', 'VOID'])
+      .select('parent_invoice_id', 'total_amount');
+
+    for (const cn of creditNotes) {
+      if (!cn.parent_invoice_id) continue;
+      const cur = returnedTotalByInvoice.get(cn.parent_invoice_id) || 0;
+      returnedTotalByInvoice.set(cn.parent_invoice_id, cur + Math.abs(Number(cn.total_amount || 0)));
+    }
+  }
+
+  return invoices.map((inv) => {
+    const round2 = (n: number) => Math.round(n * 100) / 100;
+    const original_grand_total = round2(Number(inv.total_amount || 0));
+    const total_returned_amount = round2(returnedTotalByInvoice.get(inv.id) || 0);
+    const net_final_total = round2(Math.max(0, original_grand_total - total_returned_amount));
+    return {
+      ...inv,
+      has_returns: total_returned_amount > 0,
+      grand_total: original_grand_total,
+      original_grand_total,
+      original_total: original_grand_total,
+      total_returned_amount,
+      linked_returns_total: total_returned_amount,
+      net_final_total,
+      net_invoice_total: net_final_total,
+      net_total: net_final_total,
+      total_amount: net_final_total,
+      created_by_name: inv.created_by_name || 'System',
+      created_by_role: inv.created_by_role || 'CASHIER',
+      creator: {
+        name: inv.created_by_name || 'System',
+        role: inv.created_by_role || 'CASHIER',
+      },
+    };
+  });
 }
 
 export async function createHeldOrder(input: any, userId?: string) {

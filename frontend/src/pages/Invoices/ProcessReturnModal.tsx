@@ -1,7 +1,8 @@
 import { useState, useEffect } from 'react';
-import { X, RotateCcw, AlertTriangle, Loader2, ShieldAlert } from 'lucide-react';
+import { X, RotateCcw, AlertTriangle, Loader2, ShieldAlert, Banknote, Building2 } from 'lucide-react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { invoicesService } from '../../services/invoices.service';
+import { bankAccountsService } from '../../services/bank-accounts.service';
 import { invalidateSalesInvoiceQueries } from '../../utils/querySync';
 import { erpSyncBus } from '../../utils/erpSyncBus';
 
@@ -22,6 +23,8 @@ export const ProcessReturnModal = ({ parentInvoiceId, isOpen, onClose, onSuccess
   const qc = useQueryClient();
   const [returnReason, setReturnReason] = useState<string>('');
   const [returnQuantities, setReturnQuantities] = useState<{ [productId: string]: number }>({});
+  const [refundMode, setRefundMode] = useState<'CASH' | 'BANK'>('CASH');
+  const [selectedBankAccountId, setSelectedBankAccountId] = useState<string>('');
   const [errorMessage, setErrorMessage] = useState<string>('');
 
   const { data: summaryData, isLoading, isError, error } = useQuery({
@@ -29,6 +32,23 @@ export const ProcessReturnModal = ({ parentInvoiceId, isOpen, onClose, onSuccess
     queryFn: () => invoicesService.getInvoiceReturnSummary(parentInvoiceId),
     enabled: isOpen && !!parentInvoiceId,
   });
+
+  const parentInvoice = summaryData?.parentInvoice;
+  const isWalkInCustomer = Boolean(
+    parentInvoice?.is_walk_in ||
+    (parentInvoice?.walk_in_customer_name && String(parentInvoice.walk_in_customer_name).trim() !== '') ||
+    ['WALK-IN', 'CUST-WALKIN'].includes(String(parentInvoice?.customer_code || '').trim().toUpperCase()) ||
+    String(parentInvoice?.customer_name || '').toLowerCase().includes('walk-in') ||
+    String(parentInvoice?.customer_name || '').toLowerCase().includes('walk in')
+  );
+
+  const { data: bankAccounts = [] } = useQuery({
+    queryKey: ['bankAccounts'],
+    queryFn: () => bankAccountsService.getBankAccounts(),
+    enabled: isOpen && isWalkInCustomer,
+  });
+
+  const activeBankAccounts = (bankAccounts || []).filter((acc: any) => acc.is_active !== false);
 
   useEffect(() => {
     if (summaryData?.items) {
@@ -38,12 +58,13 @@ export const ProcessReturnModal = ({ parentInvoiceId, isOpen, onClose, onSuccess
       });
       setReturnQuantities(initialQtys);
       setReturnReason('');
+      setRefundMode('CASH');
+      setSelectedBankAccountId('');
       setErrorMessage('');
     }
   }, [summaryData, isOpen]);
 
   const items = summaryData?.items || [];
-  const parentInvoice = summaryData?.parentInvoice;
 
   const handleQuantityChange = (productId: string, val: number, maxAllowed: number) => {
     const clamped = Math.max(0, Math.min(val, maxAllowed));
@@ -66,7 +87,8 @@ export const ProcessReturnModal = ({ parentInvoiceId, isOpen, onClose, onSuccess
     !isLoading &&
     returnReason.trim() !== '' &&
     totalReturnQty > 0 &&
-    !hasExceededConstraint;
+    !hasExceededConstraint &&
+    (!isWalkInCustomer || refundMode === 'CASH' || selectedBankAccountId.trim() !== '');
 
   const mutation = useMutation({
     mutationFn: () => {
@@ -80,10 +102,20 @@ export const ProcessReturnModal = ({ parentInvoiceId, isOpen, onClose, onSuccess
       return invoicesService.createSalesReturn(parentInvoiceId, {
         return_reason: returnReason,
         items: payloadItems,
+        ...(isWalkInCustomer
+          ? {
+              refund_mode: refundMode,
+              ...(refundMode === 'BANK' ? { bank_account_id: selectedBankAccountId } : {}),
+            }
+          : {}),
       });
     },
     onSuccess: () => {
       invalidateSalesInvoiceQueries(qc);
+      qc.invalidateQueries({ queryKey: ['bankAccounts'] });
+      qc.invalidateQueries({ queryKey: ['bank-accounts'] });
+      qc.invalidateQueries({ queryKey: ['liquidity'] });
+      qc.invalidateQueries({ queryKey: ['reports'] });
       erpSyncBus.emit('invoice');
       onSuccess();
       onClose();
@@ -171,6 +203,90 @@ export const ProcessReturnModal = ({ parentInvoiceId, isOpen, onClose, onSuccess
                   Select whether this return was due to staff dispatch error or customer preference for owner auditing.
                 </p>
               </div>
+
+              {/* Walk-in Customer Immediate Refund Method Selector */}
+              {isWalkInCustomer && (
+                <div className="bg-emerald-50/70 border border-emerald-200 p-4 rounded-xl shadow-2xs space-y-3">
+                  <label className="block text-xs font-bold text-emerald-900 uppercase tracking-wider">
+                    Refund Method (Walk-in Customer) <span className="text-red-600">*</span>
+                  </label>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <label
+                      className={`flex items-center gap-3 p-3 rounded-xl border-2 cursor-pointer transition ${
+                        refundMode === 'CASH'
+                          ? 'bg-white border-emerald-600 shadow-xs'
+                          : 'bg-white/70 border-slate-200 hover:border-emerald-300'
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="walkin-refund-mode"
+                        value="CASH"
+                        checked={refundMode === 'CASH'}
+                        onChange={() => {
+                          setRefundMode('CASH');
+                          setErrorMessage('');
+                        }}
+                        className="w-4 h-4 text-emerald-600 focus:ring-emerald-500"
+                      />
+                      <Banknote className="w-5 h-5 text-emerald-600 shrink-0" />
+                      <div className="text-xs">
+                        <div className="font-bold text-slate-900">Cash in Drawer (Immediate Cash Refund)</div>
+                        <div className="text-slate-500">Deduct immediately from Cash Drawer</div>
+                      </div>
+                    </label>
+
+                    <label
+                      className={`flex items-center gap-3 p-3 rounded-xl border-2 cursor-pointer transition ${
+                        refundMode === 'BANK'
+                          ? 'bg-white border-blue-600 shadow-xs'
+                          : 'bg-white/70 border-slate-200 hover:border-blue-300'
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="walkin-refund-mode"
+                        value="BANK"
+                        checked={refundMode === 'BANK'}
+                        onChange={() => {
+                          setRefundMode('BANK');
+                          setErrorMessage('');
+                        }}
+                        className="w-4 h-4 text-blue-600 focus:ring-blue-500"
+                      />
+                      <Building2 className="w-5 h-5 text-blue-600 shrink-0" />
+                      <div className="text-xs">
+                        <div className="font-bold text-slate-900">Bank Transfer (Select Bank Account)</div>
+                        <div className="text-slate-500">Deduct immediately from selected Bank</div>
+                      </div>
+                    </label>
+                  </div>
+
+                  {refundMode === 'BANK' && (
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                        Select Active Bank Account <span className="text-red-600">*</span>
+                      </label>
+                      <select
+                        value={selectedBankAccountId}
+                        onChange={(e) => setSelectedBankAccountId(e.target.value)}
+                        className="w-full bg-white border border-blue-300 rounded-xl py-2.5 px-3 text-sm font-semibold text-slate-800 focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                      >
+                        <option value="">-- Select Bank Account --</option>
+                        {activeBankAccounts.map((acc: any) => (
+                          <option key={acc.id} value={acc.id}>
+                            {acc.bank_name} — {acc.account_title} ({acc.account_number}) [Bal: Rs. {Number(acc.current_balance || 0).toLocaleString('en-PK', { minimumFractionDigits: 2 })}]
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
+                  <p className="text-[11px] text-emerald-800 font-medium">
+                    Walk-in customer returns are refunded immediately from Cash in Drawer or Bank instead of saving as Customer Advance.
+                  </p>
+                </div>
+              )}
 
               {/* Billed Items Return Table */}
               <div className="border border-slate-200 rounded-xl overflow-hidden shadow-xs">

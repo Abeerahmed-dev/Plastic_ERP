@@ -60,13 +60,31 @@ export const createInvoiceSchema = z
 
 export type CreateInvoiceInput = z.infer<typeof createInvoiceSchema>;
 
-export const salesReturnItemSchema = z.object({
-  product_id: z.string().uuid('Invalid product ID'),
-  return_quantity: z.number().gt(0, 'Return quantity must be greater than 0'),
-});
+export const salesReturnItemSchema = z.preprocess(
+  (val: any) => {
+    if (val && typeof val === 'object' && val.return_quantity === undefined && val.quantity !== undefined) {
+      return { ...val, return_quantity: val.quantity };
+    }
+    return val;
+  },
+  z.object({
+    product_id: z.string().uuid('Invalid product ID'),
+    return_quantity: z.coerce.number().gt(0, 'Return quantity must be greater than 0'),
+  })
+);
 
 export const createSalesReturnSchema = z.object({
-  return_reason: z.string().min(1, 'Return reason is required'),
+  invoice_id: z.string().uuid('Invalid invoice ID').optional(),
+  parent_invoice_id: z.string().uuid('Invalid parent invoice ID').optional(),
+  return_reason: z.string().min(1, 'Return reason is required').optional().default('Sales Return'),
+  refund_mode: z.enum(['LEDGER_ADJUSTMENT', 'CASH', 'BANK']).optional(),
+  bank_account_id: z
+    .preprocess(
+      (val) => (val === '' || val === null || val === undefined ? undefined : String(val)),
+      z.string().optional()
+    )
+    .optional()
+    .nullable(),
   items: z.array(salesReturnItemSchema).min(1, 'At least one item must be returned'),
 });
 

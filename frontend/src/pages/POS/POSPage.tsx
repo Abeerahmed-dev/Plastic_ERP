@@ -1,44 +1,38 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { ShoppingCart, Trash2, AlertCircle, UserCheck, Lock, UserPlus, RotateCcw, Printer, FileText, Copy, Clock, PauseCircle, Play, CheckCircle2, XCircle, Loader2, Search, Layers } from 'lucide-react';
+import { ShoppingCart, Trash2, AlertCircle, UserCheck, Lock, UserPlus, RotateCcw, Printer, FileText, Copy, Clock, PauseCircle, Play, CheckCircle2, XCircle, Loader2 } from 'lucide-react';
 import { productsService } from '../../services/products.service';
-import { settingsService } from '../../services/settings.service';
 import { posService, POSHeldOrder } from '../../services/pos.service';
-import { offlineVaultService, OFFLINE_VAULT_CHANGED_EVENT } from '../../services/offline-vault.service';
-import { offlineMasterCache } from '../../services/offline-master-cache.service';
+import { offlineVaultService } from '../../services/offline-vault.service';
 import { reportsService } from '../../services/reports.service';
 import { getCustomers } from '../../services/customers.service';
 import { getSuppliers } from '../../services/suppliers.service';
 import { useAuthStore } from '../../store/auth.store';
 import { useReportStore } from '../../store/useReportStore';
 import { printThermalReceipt } from '../../utils/printThermal';
-import {
-  generateUuidV4,
-  getNextOfflineReference,
-  isEffectivelyOffline,
-  isOfflineOrNetworkError,
-} from '../../utils/networkError';
 import { SearchableCombobox, ComboboxOption } from '../../components/SearchableCombobox';
 import { ProductSizeFilter } from '../../components/Common/ProductSizeFilter';
 import { AddCustomerModal } from './AddCustomerModal';
 import { ShiftAuditModal } from './ShiftAuditModal';
 import { HeldOrdersModal } from './HeldOrdersModal';
 import { HoldConfirmModal } from './HoldConfirmModal';
-import { SupplierPickerModal } from '../../components/Modals/SupplierPickerModal';
-import { MultipleSizeModal, MultipleSizeSelectedItem } from '../../components/Modals/MultipleSizeModal';
-import { compareProducts, formatProductTitle, formatSizeOnly } from '../../utils/productSorting';
-import { invalidateSalesInvoiceQueries, invalidateSupplierPaymentQueries, invalidateAllDomains } from '../../utils/querySync';
+import { ReplaceCartConfirmModal } from '../../components/Modals/ReplaceCartConfirmModal';
+import type { MultipleSizeSelectedItem } from '../../components/Modals/MultipleSizeModal';
+import { compareProducts, formatProductTitle } from '../../utils/productSorting';
+import { getProductUnit, isPcsUnit } from '../../utils/productUnit';
+import { invalidateSalesInvoiceQueries, invalidateAllDomains } from '../../utils/querySync';
 import { erpSyncBus, useErpSync } from '../../utils/erpSyncBus';
-import { computeUnitTotals, getProductUnit, isPcsUnit, isWholeNumberQty } from '../../utils/productUnit';
 
 interface CartItem {
   product_id: string;
   productName: string;
+  size?: string;
+  size_variant?: string;
   name_urdu?: string | null;
   category?: string;
   quantity: number | string;
-  base_unit?: 'KG' | 'PCS';
+  base_unit?: string;
   selected_unit: string;
   unit_price: number | string;
   price?: number | string;
@@ -46,6 +40,10 @@ interface CartItem {
   current_stock: number;
   bag_weight_kg: number;
   rolling_avg_cost_per_kg: number;
+}
+
+function deepClone<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value));
 }
 
 export default function POSPage() {
@@ -58,7 +56,7 @@ export default function POSPage() {
   const [cart, setCart] = useState<CartItem[]>([]);
   const [discount, setDiscount] = useState<number>(0);
   const [deliveryCharges, setDeliveryCharges] = useState<number>(0);
-  const [slipCharges, setSlipCharges] = useState<number | ''>(0);
+  const [slipCharges, setSlipCharges] = useState<number>(2);
   const [amountPaid, setAmountPaid] = useState<number | ''>('');
   const [paymentMethod, setPaymentMethod] = useState<string>('CASH');
   const [splitCashAmount, setSplitCashAmount] = useState<number | ''>('');
@@ -70,48 +68,18 @@ export default function POSPage() {
   const [isShiftAuditOpen, setIsShiftAuditOpen] = useState(false);
   const [isHeldOrdersOpen, setIsHeldOrdersOpen] = useState(false);
   const [isHoldConfirmOpen, setIsHoldConfirmOpen] = useState(false);
-  const [isSupplierPickerOpen, setIsSupplierPickerOpen] = useState(false);
-  const [isMultipleSizeOpen, setIsMultipleSizeOpen] = useState(false);
-  const [slipMode, setSlipMode] = useState<'ORIGINAL' | 'DUPLICATE' | 'BOTH'>('ORIGINAL');
+  const [pendingResumeOrder, setPendingResumeOrder] = useState<POSHeldOrder | null>(null);
+  const resumingOrderIdsRef = useRef<Set<string>>(new Set());
+  const [slipMode, setSlipMode] = useState<'SINGLE' | 'DUPLICATE'>('SINGLE');
 
   const [lastInvoice, setLastInvoice] = useState<any>(null);
   const [offlinePendingCount, setOfflinePendingCount] = useState<number>(0);
-  const [isSyncingNow, setIsSyncingNow] = useState<boolean>(false);
-  const pendingClientOfflineIdRef = useRef<string | null>(null);
 
   const queryClient = useQueryClient();
 
-  const handleManualSync = async () => {
-    if (isSyncingNow) return;
-    try {
-      setIsSyncingNow(true);
-      const count = await offlineVaultService.getPendingCount();
-      if (count === 0) {
-        setOfflinePendingCount(0);
-        return;
-      }
-      toast.info('Syncing offline invoices...');
-      await offlineVaultService.syncOfflineInvoices();
-      const newCount = await offlineVaultService.getPendingCount();
-      setOfflinePendingCount(newCount);
-      toast.success('Offline invoices synchronized successfully!');
-      await invalidateAllDomains(queryClient);
-      erpSyncBus.emit('offline-sync');
-    } catch (err: any) {
-      console.error('Offline sync error:', err);
-      toast.error(err?.response?.data?.error || err?.message || 'Offline sync failed — will retry when connection improves.');
-    } finally {
-      setIsSyncingNow(false);
-    }
-  };
-
   // Track pending offline vault records & register auto-sync listener
   useEffect(() => {
-    const refreshPendingCount = () => {
-      offlineVaultService.getPendingCount().then(setOfflinePendingCount);
-    };
-
-    refreshPendingCount();
+    offlineVaultService.getPendingCount().then(setOfflinePendingCount);
 
     const handleOnline = async () => {
       try {
@@ -131,11 +99,7 @@ export default function POSPage() {
     };
 
     window.addEventListener('online', handleOnline);
-    window.addEventListener(OFFLINE_VAULT_CHANGED_EVENT, refreshPendingCount);
-    return () => {
-      window.removeEventListener('online', handleOnline);
-      window.removeEventListener(OFFLINE_VAULT_CHANGED_EVENT, refreshPendingCount);
-    };
+    return () => window.removeEventListener('online', handleOnline);
   }, [queryClient]);
 
   // Subscribe to cross-page mutations to keep POS products, cash tally, and metrics synchronized
@@ -176,9 +140,27 @@ export default function POSPage() {
   // Query Customers for Searchable Dropdown
   const { data: customersData } = useQuery({
     queryKey: ['customersSelect'],
-    queryFn: () => getCustomers({ limit: 5000 }),
+    queryFn: () => getCustomers({ limit: 100 }),
   });
   const customers = customersData?.data || [];
+
+  // Query Suppliers for Direct to Supplier Dropdown (matches RecordPaymentModal query logic)
+  const { data: suppliersData, isLoading: isLoadingSuppliers } = useQuery({
+    queryKey: ['suppliers'],
+    queryFn: () => getSuppliers({ limit: 100 }),
+    staleTime: 60000,
+  });
+
+  // Robust multi-shape unwrapping (res.data, res.data.data, res.data.suppliers, res.data.items)
+  const suppliers: any[] = useMemo(() => {
+    if (!suppliersData) return [];
+    if (Array.isArray(suppliersData)) return suppliersData;
+    if (Array.isArray(suppliersData.data)) return suppliersData.data;
+    if (Array.isArray((suppliersData as any).suppliers)) return (suppliersData as any).suppliers;
+    if (Array.isArray((suppliersData as any).items)) return (suppliersData as any).items;
+    if (Array.isArray((suppliersData.data as any)?.data)) return (suppliersData.data as any).data;
+    return [];
+  }, [suppliersData]);
 
   const [highlightedProductIndex, setHighlightedProductIndex] = useState<number>(0);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -212,18 +194,28 @@ export default function POSPage() {
     ];
   }, [customers]);
 
+  const supplierOptions: ComboboxOption[] = useMemo(() => {
+    // Only exclude explicitly deactivated suppliers (safe when is_active is undefined/missing)
+    const activeSuppliers = suppliers.filter((s: any) => s && s.is_active !== false);
+    return [
+      { value: '', label: '-- Select Target Supplier --' },
+      ...activeSuppliers.map((s: any) => {
+        const cityPart = s.city ? ` (${s.city})` : '';
+        const balanceVal = Number(s?.outstanding_payable ?? s?.outstanding_balance) || 0;
+        return {
+          value: s.id,
+          label: `${s.name}${cityPart} — Balance: Rs. ${balanceVal.toLocaleString()}`,
+          subLabel: s.phone ? `Phone: ${s.phone}` : undefined,
+        };
+      }),
+    ];
+  }, [suppliers]);
+
   // Query Active Bank Accounts
   const { data: bankAccounts = [] } = useQuery({
     queryKey: ['bank-accounts'],
     queryFn: () => import('../../services/bank-accounts.service').then(m => m.bankAccountsService.getBankAccounts()),
   });
-
-  // Query Active Suppliers (for Direct to Supplier Tripartite settlements)
-  const { data: suppliersData } = useQuery({
-    queryKey: ['suppliers', 'pos-select'],
-    queryFn: () => getSuppliers({ limit: 5000 }),
-  });
-  const suppliers = suppliersData?.data || [];
 
   // Query Walk-in POS Metrics Summary
   const { data: metrics } = useQuery({
@@ -252,20 +244,21 @@ export default function POSPage() {
         const bagWeight = Number(product.bag_weight_kg || 25.0);
         const fixedRetailKg = Number(product.fixed_retail_price_per_kg || product.sale_price || 0);
         const initialUnitPrice = fixedRetailKg > 0 ? fixedRetailKg : Number(product.sale_price || 0);
-        const prodUnit = getProductUnit(product);
 
         const productName = formatProductTitle(product.name, product.size);
+        const resolvedSize = (product.size && String(product.size).trim()) || '';
 
         newCart = [
           ...prev,
           {
             product_id: product.id,
             productName,
+            size: resolvedSize,
+            size_variant: resolvedSize,
             name_urdu: product.name_urdu || null,
             category: product.category || product.category_name || '',
             quantity: 1,
-            base_unit: prodUnit,
-            selected_unit: prodUnit === 'PCS' ? 'PCS' : 'KG',
+            selected_unit: 'KG',
             unit_price: initialUnitPrice,
             price: initialUnitPrice,
             fixed_retail_price_per_kg: fixedRetailKg,
@@ -305,9 +298,12 @@ export default function POSPage() {
           const bagWeight = Number(product.bag_weight_kg || 25.0);
           const fixedRetailKg = Number(product.fixed_retail_price_per_kg || product.sale_price || 0);
           const prodUnit = getProductUnit(product);
+          const resolvedSize = (product.size && String(product.size).trim()) || '';
           next.push({
             product_id: product.id,
             productName: formatProductTitle(product.name, product.size),
+            size: resolvedSize,
+            size_variant: resolvedSize,
             name_urdu: product.name_urdu || null,
             category: product.category || product.category_name || '',
             quantity: qty,
@@ -338,42 +334,6 @@ export default function POSPage() {
     }
   };
 
-  const handleSelectAndAddToCart = (productName: string, size?: string) => {
-    const cleanName = (productName || '').trim().toLowerCase();
-    const cleanSize = (size || '').trim().toLowerCase();
-
-    // 1. Exact match by name & size
-    let matchedProduct = sortedProducts.find((p) => {
-      const pName = (p.name || '').trim().toLowerCase();
-      const pSize = (p.size || '').trim().toLowerCase();
-      const pSizeOnly = formatSizeOnly(p, p.name).toLowerCase();
-      return pName === cleanName && (pSize === cleanSize || pSizeOnly === cleanSize);
-    });
-
-    // 2. Substring match by size
-    if (!matchedProduct && cleanSize) {
-      matchedProduct = sortedProducts.find((p) => {
-        const pName = (p.name || '').trim().toLowerCase();
-        const pSize = (p.size || '').trim().toLowerCase();
-        return pName === cleanName && pSize.includes(cleanSize);
-      });
-    }
-
-    // 3. Fallback to product name match
-    if (!matchedProduct) {
-      matchedProduct = sortedProducts.find((p) => {
-        const pName = (p.name || '').trim().toLowerCase();
-        return pName === cleanName;
-      });
-    }
-
-    if (matchedProduct) {
-      addToCart(matchedProduct);
-      setProductQuery('');
-      setSizeQuery('');
-    }
-  };
-
   const updateCartItem = (productId: string, updates: Partial<CartItem>) => {
     setCart((prev) =>
       prev.map((item) => {
@@ -387,8 +347,8 @@ export default function POSPage() {
           updated.price = updates.unit_price;
         }
 
-        // If unit changes on KG products, scale price proportionally based on bag weight
-        if (item.base_unit !== 'PCS' && updates.selected_unit && updates.selected_unit !== item.selected_unit) {
+        // If unit changes, scale price proportionally based on bag weight
+        if (updates.selected_unit && updates.selected_unit !== item.selected_unit) {
           const oldMultiplier =
             item.selected_unit.toLowerCase() === 'bag' || item.selected_unit.toLowerCase() === 'bora'
               ? item.bag_weight_kg
@@ -423,21 +383,20 @@ export default function POSPage() {
     0
   );
 
-  const cartUnitTotals = computeUnitTotals(cart, { preserveReturnSign: true, kgPrecision: 2 });
-  const cartQtySummary = [
-    cartUnitTotals.hasKgItems ? `${cartUnitTotals.formattedTotalWeight} KG` : null,
-    cartUnitTotals.hasPcsItems ? `${cartUnitTotals.formattedTotalPieces} PCS` : null,
-  ]
-    .filter(Boolean)
-    .join(' + ') || '0 KG';
+  const totalWeightKg = cart.reduce((acc, item) => {
+    const isItemReturn = Number(item.quantity) < 0;
+    const absQty = Math.abs(Number(item.quantity) || 0);
+    const unitMultiplier = (item.selected_unit?.toLowerCase() === 'bag' || item.selected_unit?.toLowerCase() === 'bora')
+      ? Number(item.bag_weight_kg || 25.0)
+      : 1.0;
+    const kg = absQty * unitMultiplier;
+    return isItemReturn ? acc - kg : acc + kg;
+  }, 0);
+  const formattedTotalWeight = Number(totalWeightKg.toFixed(2)).toString();
 
   const effectiveDiscount = isCashier ? 0 : discount;
   const effectiveDeliveryCharges = Math.max(0, Number(deliveryCharges) || 0);
-  const { data: additionalCharges } = useQuery({
-    queryKey: ['additional-charges'],
-    queryFn: () => settingsService.getAdditionalCharges(),
-  });
-  const effectiveSlipCharges = Math.max(0, Number(additionalCharges?.slip_charges ?? 2));
+  const effectiveSlipCharges = Math.max(0, Number(slipCharges) || 0);
   const netBeforeCredit = Math.max(0, subtotal - effectiveDiscount + effectiveDeliveryCharges + effectiveSlipCharges);
   const appliedCredit = hasCreditBalance ? Math.min(netBeforeCredit, availableCredit) : 0;
   const total = Math.max(0, netBeforeCredit - appliedCredit);
@@ -452,17 +411,22 @@ export default function POSPage() {
   const isCartValid =
     cart.length > 0 &&
     cart.every((item) => Number(item.quantity) > 0 && Number(item.price !== undefined ? item.price : item.unit_price) >= 0);
+  const isDirectSupplier = paymentMethod === 'DIRECT_TO_SUPPLIER';
+  const isSupplierValid = !isDirectSupplier || Boolean(selectedSupplierId);
 
   const checkoutMutation = useMutation({
-    mutationFn: (offlineIdOverride?: string) =>
+    mutationFn: () =>
       posService.checkout({
         customer_id: selectedCustomerId || undefined,
         items: cart.map((i) => {
           const itemPrice = Number(i.price !== undefined ? i.price : i.unit_price) || 0;
+          const resolvedSize = (i.size_variant || i.size || '').trim() || undefined;
           return {
             product_id: i.product_id,
             quantity: Number(i.quantity) || 0,
             selected_unit: i.selected_unit,
+            size: resolvedSize,
+            size_variant: resolvedSize,
             unit_price: itemPrice,
             price: itemPrice,
           };
@@ -473,11 +437,9 @@ export default function POSPage() {
         amount_paid: effectiveAmountPaid,
         payment_method: paymentMethod,
         bank_account_id: (paymentMethod === 'BANK' || paymentMethod === 'SPLIT') ? (selectedBankAccountId || undefined) : undefined,
-        supplier_id: paymentMethod === 'DIRECT_TO_SUPPLIER' ? (selectedSupplierId || undefined) : undefined,
         split_cash_amount: isSplit ? effectiveSplitCash : undefined,
         split_bank_amount: isSplit ? effectiveSplitBank : undefined,
-        offline_id: offlineIdOverride || pendingClientOfflineIdRef.current || undefined,
-        offline_timestamp: Date.now(),
+        supplier_id: isDirectSupplier ? selectedSupplierId : undefined,
       }),
     onSuccess: async (invoice: any) => {
       const selectedCustomerName = customers.find(c => c.id === selectedCustomerId)?.name || 'Walk-In Customer';
@@ -487,11 +449,31 @@ export default function POSPage() {
       const tendered = activeMethod === 'CASH'
         ? (invoice.cash_tendered ?? effectiveAmountPaid)
         : (activeMethod === 'SPLIT' ? effectiveSplitCash : 0);
-      const returned = (activeMethod === 'BANK' || activeMethod === 'DIRECT_TO_SUPPLIER')
+      const returned = activeMethod === 'BANK'
         ? 0
         : (invoice.change_returned ?? Math.max(0, (activeMethod === 'SPLIT' ? (effectiveSplitCash + effectiveSplitBank) : effectiveAmountPaid) - total));
       const balanceDue = Math.max(0, total - effectiveAmountPaid);
 
+      const serverItems: any[] = Array.isArray(invoice?.items) ? invoice.items : [];
+      const receiptItems = cart.map((cartItem, idx) => {
+        const matchedServerItem =
+          serverItems[idx]?.product_id === cartItem.product_id
+            ? serverItems[idx]
+            : serverItems.find((si: any) => si.product_id === cartItem.product_id);
+        const resolvedSize =
+          (matchedServerItem?.size_variant && String(matchedServerItem.size_variant).trim()) ||
+          (matchedServerItem?.product_size && String(matchedServerItem.product_size).trim()) ||
+          (cartItem.size_variant && String(cartItem.size_variant).trim()) ||
+          (cartItem.size && String(cartItem.size).trim()) ||
+          '';
+        return {
+          ...cartItem,
+          size: resolvedSize || cartItem.size,
+          size_variant: resolvedSize || cartItem.size_variant,
+        };
+      });
+
+      const isDuplicateMode = slipMode === 'DUPLICATE';
       const receiptData = {
         invoice: {
           ...invoice,
@@ -500,10 +482,8 @@ export default function POSPage() {
           slip_charges: effectiveSlipCharges,
           payment_method: activeMethod,
           bank_name: selectedBank ? selectedBank.bank_name : (invoice.bank_name || undefined),
-          supplier_name: selectedSupplier ? selectedSupplier.name : (invoice.supplier_name || undefined),
-          supplier_city: selectedSupplier ? (selectedSupplier.city || null) : (invoice.supplier_city ?? null),
-          counterparty_name: selectedSupplier ? selectedSupplier.name : (invoice.counterparty_name || invoice.supplier_name || undefined),
-          counterparty_city: selectedSupplier ? (selectedSupplier.city || null) : (invoice.counterparty_city ?? invoice.supplier_city ?? null),
+          supplier_id: activeMethod === 'DIRECT_TO_SUPPLIER' ? selectedSupplierId : (invoice.supplier_id || undefined),
+          supplier_name: activeMethod === 'DIRECT_TO_SUPPLIER' ? (selectedSupplier?.name || invoice.supplier_name || undefined) : undefined,
           paid_amount: effectiveAmountPaid,
           cash_tendered: tendered,
           change_returned: returned,
@@ -511,11 +491,11 @@ export default function POSPage() {
           split_cash_amount: activeMethod === 'SPLIT' ? effectiveSplitCash : undefined,
           split_bank_amount: activeMethod === 'SPLIT' ? effectiveSplitBank : undefined,
         },
-        items: [...cart],
+        items: receiptItems,
         cashierName: user?.name || 'Cashier',
         customerName: selectedCustomerName,
-        isDuplicate: slipMode === 'DUPLICATE',
-        printBoth: slipMode === 'BOTH',
+        isDuplicate: false,
+        printBoth: isDuplicateMode, // When DUPLICATE is selected: prints 2 slips (Original + Duplicate). When SINGLE: prints only Original.
       };
 
       setLastInvoice(receiptData);
@@ -527,7 +507,7 @@ export default function POSPage() {
       setCart([]);
       setDiscount(0);
       setDeliveryCharges(0);
-      setSlipCharges(0);
+      setSlipCharges(2);
       setAmountPaid('');
       setSplitCashAmount('');
       setSplitBankAmount('');
@@ -537,126 +517,58 @@ export default function POSPage() {
 
       // Refresh stock, invoices, customers, bank accounts, and metrics immediately across all pages
       await invalidateSalesInvoiceQueries(queryClient);
-      if (activeMethod === 'DIRECT_TO_SUPPLIER') {
-        await invalidateSupplierPaymentQueries(queryClient);
-      }
       erpSyncBus.emit('pos', { invoice });
 
       toast.success(`Sale ${invoice.invoice_number || 'POS'} completed successfully!`);
     },
     onError: async (err: any) => {
-      if (isOfflineOrNetworkError(err)) {
-        await handleOfflineCheckout(pendingClientOfflineIdRef.current || undefined);
-        pendingClientOfflineIdRef.current = null;
+      const isNetworkErr =
+        (typeof navigator !== 'undefined' && !navigator.onLine) ||
+        err?.code === 'ERR_NETWORK' ||
+        err?.message?.includes('Network') ||
+        err?.message?.includes('Failed to fetch');
+
+      if (isNetworkErr) {
+        await handleOfflineCheckout();
         return;
       }
-      pendingClientOfflineIdRef.current = null;
       alert(err?.response?.data?.error || err.message || 'Checkout failed');
     },
   });
 
-  const handleOfflineCheckout = async (clientOfflineId?: string) => {
+  const handleOfflineCheckout = async () => {
     try {
-      const selectedCustomerName = customers.find(c => c.id === selectedCustomerId)?.name || 'Walk-In Customer';
-      const selectedBank = bankAccounts.find((b: any) => b.id === selectedBankAccountId);
-      const selectedSupplier = suppliers.find((s: any) => s.id === selectedSupplierId);
-      const activeMethod = paymentMethod;
-      const tendered = activeMethod === 'CASH'
-        ? effectiveAmountPaid
-        : (activeMethod === 'SPLIT' ? effectiveSplitCash : 0);
-      const returned = (activeMethod === 'BANK' || activeMethod === 'DIRECT_TO_SUPPLIER')
-        ? 0
-        : Math.max(0, (activeMethod === 'SPLIT' ? (effectiveSplitCash + effectiveSplitBank) : effectiveAmountPaid) - total);
-      const balanceDue = Math.max(0, total - effectiveAmountPaid);
-      const localBillNo = getNextOfflineReference('POS');
-      const nowIso = new Date().toISOString();
-
       const orderData = {
-        record_type: 'POS' as const,
-        local_bill_number: localBillNo,
         customer_id: selectedCustomerId || undefined,
-        customer_name: selectedCustomerName,
         items: cart.map((i) => {
           const itemPrice = Number(i.price !== undefined ? i.price : i.unit_price) || 0;
+          const resolvedSize = (i.size_variant || i.size || '').trim() || undefined;
           return {
             product_id: i.product_id,
             productName: i.productName,
+            size: resolvedSize,
+            size_variant: resolvedSize,
             name_urdu: i.name_urdu,
             category: i.category,
             quantity: Number(i.quantity) || 0,
             selected_unit: i.selected_unit,
             unit_price: itemPrice,
             price: itemPrice,
-            bag_weight_kg: i.bag_weight_kg,
           };
         }),
-        subtotal,
         discount: effectiveDiscount,
         delivery_charges: effectiveDeliveryCharges,
         delivery_charge: effectiveDeliveryCharges,
         slip_charges: effectiveSlipCharges,
-        total_amount: total,
         amount_paid: effectiveAmountPaid,
-        payment_method: activeMethod,
-        bank_account_id: (activeMethod === 'BANK' || activeMethod === 'SPLIT') ? (selectedBankAccountId || undefined) : undefined,
-        supplier_id: activeMethod === 'DIRECT_TO_SUPPLIER' ? (selectedSupplierId || undefined) : undefined,
-        supplier_name: activeMethod === 'DIRECT_TO_SUPPLIER' ? (selectedSupplier?.name || undefined) : undefined,
-        supplier_city: activeMethod === 'DIRECT_TO_SUPPLIER' ? (selectedSupplier?.city || null) : null,
-        counterparty_name: activeMethod === 'DIRECT_TO_SUPPLIER' ? (selectedSupplier?.name || undefined) : undefined,
-        counterparty_city: activeMethod === 'DIRECT_TO_SUPPLIER' ? (selectedSupplier?.city || null) : null,
+        payment_method: paymentMethod,
+        bank_account_id: (paymentMethod === 'BANK' || paymentMethod === 'SPLIT') ? (selectedBankAccountId || undefined) : undefined,
         split_cash_amount: isSplit ? effectiveSplitCash : undefined,
         split_bank_amount: isSplit ? effectiveSplitBank : undefined,
-        created_by_name: user?.name || 'Cashier',
-        date: nowIso,
-        offline_timestamp: Date.now(),
+        supplier_id: isDirectSupplier ? selectedSupplierId : undefined,
       };
 
-      const savedRecord = await offlineVaultService.saveOfflineInvoice(orderData, clientOfflineId);
-
-      // Persist decremented stock in master cache so page reloads stay accurate offline
-      void offlineMasterCache.adjustCachedProductStock(orderData.items);
-
-      const receiptData = {
-        invoice: {
-          id: savedRecord.id,
-          invoice_number: localBillNo,
-          bill_number: localBillNo,
-          created_at: nowIso,
-          date: nowIso,
-          subtotal,
-          discount: effectiveDiscount,
-          delivery_charges: effectiveDeliveryCharges,
-          delivery_charge: effectiveDeliveryCharges,
-          slip_charges: effectiveSlipCharges,
-          total_amount: total,
-          payment_method: activeMethod,
-          bank_name: selectedBank ? selectedBank.bank_name : undefined,
-          supplier_name: selectedSupplier ? selectedSupplier.name : undefined,
-          supplier_city: selectedSupplier ? (selectedSupplier.city || null) : null,
-          counterparty_name: selectedSupplier ? selectedSupplier.name : undefined,
-          counterparty_city: selectedSupplier ? (selectedSupplier.city || null) : null,
-          paid_amount: effectiveAmountPaid,
-          cash_tendered: tendered,
-          change_returned: returned,
-          balance_due: balanceDue,
-          split_cash_amount: activeMethod === 'SPLIT' ? effectiveSplitCash : undefined,
-          split_bank_amount: activeMethod === 'SPLIT' ? effectiveSplitBank : undefined,
-          is_offline_pending: true,
-        },
-        items: [...cart],
-        cashierName: user?.name || 'Cashier',
-        customerName: selectedCustomerName,
-        isDuplicate: slipMode === 'DUPLICATE',
-        printBoth: slipMode === 'BOTH',
-      };
-
-      setLastInvoice(receiptData);
-
-      // Trigger print cleanly & surface any async error
-      printThermalReceipt(receiptData).catch((printErr) => {
-        console.error('Offline thermal print error:', printErr);
-        toast.error('Print popup blocked — click "Reprint Original (1 Slip)" above.');
-      });
+      await offlineVaultService.saveOfflineInvoice(orderData);
 
       // State Assertion: Cashier local UI stock quantity decrements immediately to prevent blind overselling
       queryClient.setQueriesData({ queryKey: ['posProducts'] }, (oldData: any) => {
@@ -681,7 +593,7 @@ export default function POSPage() {
       setCart([]);
       setDiscount(0);
       setDeliveryCharges(0);
-      setSlipCharges(0);
+      setSlipCharges(2);
       setAmountPaid('');
       setSplitCashAmount('');
       setSplitBankAmount('');
@@ -689,27 +601,55 @@ export default function POSPage() {
       setSelectedBankAccountId('');
       setSelectedSupplierId('');
 
-      toast.warning('Offline Sale: Slip printing & bill saved locally for auto-sync!');
+      toast.warning('Offline Sync Pending: Sale saved in local vault');
     } catch (err: any) {
       console.error('Failed to store offline checkout:', err);
       toast.error('Failed to save offline sale');
     }
   };
 
+  const resetActiveCartState = () => {
+    setCart([]);
+    setSelectedCustomerId('');
+    setDiscount(0);
+    setDeliveryCharges(0);
+    setSlipCharges(0);
+    setAmountPaid('');
+    setPaymentMethod('CASH');
+    setSplitCashAmount('');
+    setSplitBankAmount('');
+    setSelectedBankAccountId('');
+    setSelectedSupplierId('');
+    setProductQuery('');
+    setSizeQuery('');
+    setHighlightedProductIndex(0);
+    setSlipMode('SINGLE');
+  };
+
   // Hold Order Mutation
   const createHeldOrderMutation = useMutation({
     mutationFn: (refNote: string) => {
       const customer = customers.find((c) => c.id === selectedCustomerId);
-      const heldItems = cart.map((item, idx) =>
-        idx === 0 && paymentMethod === 'DIRECT_TO_SUPPLIER' && selectedSupplierId
-          ? { ...item, _pos_supplier_id: selectedSupplierId }
+      const posMeta = {
+        delivery_charges: effectiveDeliveryCharges,
+        slip_charges: effectiveSlipCharges,
+        supplier_id: paymentMethod === 'DIRECT_TO_SUPPLIER' ? (selectedSupplierId || null) : null,
+        slip_mode: slipMode,
+      };
+      const heldItems = deepClone(cart).map((item, idx) =>
+        idx === 0
+          ? {
+            ...item,
+            _pos_supplier_id: paymentMethod === 'DIRECT_TO_SUPPLIER' ? (selectedSupplierId || undefined) : undefined,
+            _pos_meta: posMeta,
+          }
           : item
       );
       return posService.createHeldOrder({
         reference_note: refNote,
         customer_id: selectedCustomerId || null,
         customer_name: customer ? customer.name : 'Walk-In Customer',
-        items: heldItems,
+        items: cart,
         subtotal,
         discount,
         delivery_charges: effectiveDeliveryCharges,
@@ -720,22 +660,13 @@ export default function POSPage() {
         split_cash_amount: splitCashAmount !== '' ? Number(splitCashAmount) : null,
         split_bank_amount: splitBankAmount !== '' ? Number(splitBankAmount) : null,
         bank_account_id: selectedBankAccountId || null,
-        supplier_id: paymentMethod === 'DIRECT_TO_SUPPLIER' ? (selectedSupplierId || null) : null,
+        supplier_id: paymentMethod === 'DIRECT_TO_SUPPLIER' ? selectedSupplierId : null,
         slip_mode: slipMode,
       });
     },
     onSuccess: () => {
       setIsHoldConfirmOpen(false);
-      setCart([]);
-      setDiscount(0);
-      setDeliveryCharges(0);
-      setSlipCharges(0);
-      setAmountPaid('');
-      setSplitCashAmount('');
-      setSplitBankAmount('');
-      setSelectedCustomerId('');
-      setSelectedBankAccountId('');
-      setSelectedSupplierId('');
+      resetActiveCartState();
       queryClient.invalidateQueries({ queryKey: ['posHeldOrders'] });
     },
     onError: (err: any) => {
@@ -746,44 +677,93 @@ export default function POSPage() {
   // Delete Held Order Mutation
   const deleteHeldOrderMutation = useMutation({
     mutationFn: (orderId: string) => posService.deleteHeldOrder(orderId),
-    onSuccess: () => {
+    onMutate: async (orderId: string) => {
+      queryClient.setQueryData<POSHeldOrder[]>(['posHeldOrders'], (old) =>
+        Array.isArray(old) ? old.filter((o) => o.id !== orderId) : old
+      );
+    },
+    onSettled: (_data, _err, orderId) => {
+      resumingOrderIdsRef.current.delete(orderId);
       queryClient.invalidateQueries({ queryKey: ['posHeldOrders'] });
     },
   });
 
-  // Resume Held Order Handler
-  const handleResumeHeldOrder = (order: POSHeldOrder) => {
-    if (cart.length > 0) {
-      const confirmOverwrite = window.confirm(
-        'Your current cart already contains items. Do you want to replace the current cart with this held bill?'
-      );
-      if (!confirmOverwrite) return;
+  // Commit resuming an isolated deep-cloned held order H
+  const applyResumedHeldOrder = (orderSnapshot: POSHeldOrder) => {
+    const order = deepClone(orderSnapshot);
+    if (!order?.id || resumingOrderIdsRef.current.has(order.id)) {
+      return;
     }
+    resumingOrderIdsRef.current.add(order.id);
 
-    const rawItems = order.items || [];
-    const restoredSupplierId = (rawItems[0] as any)?._pos_supplier_id || (order as any).supplier_id || '';
-    const cleanedItems = rawItems.map(({ _pos_supplier_id, ...rest }: any) => ({
-      ...rest,
-      base_unit: rest.base_unit || (isPcsUnit(rest.selected_unit) ? 'PCS' : 'KG'),
-    }));
+    // 1. Completely reset all active cart state so nothing bleeds from the previous bill
+    resetActiveCartState();
+
+    // 2. Load ONLY the deep-cloned items and metadata belonging to held invoice H
+    const rawItems = Array.isArray(order.items) ? deepClone(order.items) : [];
+    const posMeta = (rawItems[0] as any)?._pos_meta || {};
+    const restoredSupplierId =
+      posMeta.supplier_id ||
+      (rawItems[0] as any)?._pos_supplier_id ||
+      (order as any).supplier_id ||
+      '';
+    const cleanedItems: CartItem[] = rawItems.map(({ _pos_supplier_id, _pos_meta, ...rest }: any) => {
+      const matchedProduct = sortedProducts.find((p) => p.id === rest.product_id);
+      const resolvedSize =
+        (rest.size_variant && String(rest.size_variant).trim()) ||
+        (rest.size && String(rest.size).trim()) ||
+        (matchedProduct?.size && String(matchedProduct.size).trim()) ||
+        '';
+      return {
+        ...rest,
+        size: resolvedSize,
+        size_variant: resolvedSize,
+        base_unit: rest.base_unit || (isPcsUnit(rest.selected_unit) ? 'PCS' : 'KG'),
+      };
+    });
+
     setCart(cleanedItems);
     setSelectedCustomerId(order.customer_id || '');
     setDiscount(Number(order.discount || 0));
-    setDeliveryCharges(Number((order as any).delivery_charges || (order as any).delivery_charge || 0));
-    setSlipCharges((order as any).slip_charges !== undefined ? Number((order as any).slip_charges) : 0);
+    setDeliveryCharges(
+      Number(posMeta.delivery_charges ?? (order as any).delivery_charges ?? (order as any).delivery_charge ?? 0)
+    );
+    setSlipCharges(
+      posMeta.slip_charges !== undefined
+        ? Number(posMeta.slip_charges)
+        : ((order as any).slip_charges !== undefined ? Number((order as any).slip_charges) : 0)
+    );
+    setAmountPaid('');
     setPaymentMethod(order.payment_method || 'CASH');
     setSplitCashAmount(order.split_cash_amount !== null && order.split_cash_amount !== undefined ? Number(order.split_cash_amount) : '');
     setSplitBankAmount(order.split_bank_amount !== null && order.split_bank_amount !== undefined ? Number(order.split_bank_amount) : '');
     setSelectedBankAccountId(order.bank_account_id || '');
     setSelectedSupplierId(restoredSupplierId);
-    if (order.slip_mode === 'ORIGINAL' || order.slip_mode === 'DUPLICATE' || order.slip_mode === 'BOTH') {
-      setSlipMode(order.slip_mode);
-    } else if (order.slip_mode === 'SINGLE') {
-      setSlipMode('ORIGINAL');
+    const restoredSlipMode = posMeta.slip_mode || order.slip_mode;
+    if (restoredSlipMode === 'DUPLICATE') {
+      setSlipMode('DUPLICATE');
+    } else {
+      setSlipMode('SINGLE');
     }
 
+    // 3. Remove held invoice H from the Held Invoices list immediately & on backend so it cannot be resumed twice
     deleteHeldOrderMutation.mutate(order.id);
+    setPendingResumeOrder(null);
     setIsHeldOrdersOpen(false);
+  };
+
+  // Resume Held Order Handler (with confirmation dialog when active cart is non-empty)
+  const handleResumeHeldOrder = (order: POSHeldOrder) => {
+    const exactOrder = heldOrders.find((o) => o.id === order.id) || order;
+    if (!exactOrder?.id || resumingOrderIdsRef.current.has(exactOrder.id)) return;
+    const isolatedOrder = deepClone(exactOrder);
+
+    if (cart.length > 0) {
+      setPendingResumeOrder(isolatedOrder);
+      return;
+    }
+
+    applyResumedHeldOrder(isolatedOrder);
   };
 
   const handleCompleteSale = () => {
@@ -796,22 +776,14 @@ export default function POSPage() {
       return;
     }
 
-    const invalidPcsItem = cart.find(
-      (item) => (item.base_unit === 'PCS' || isPcsUnit(item.selected_unit)) && !isWholeNumberQty(Number(item.quantity))
-    );
-    if (invalidPcsItem) {
-      toast.error(`"${invalidPcsItem.productName}" is sold in Pieces (PCS), so quantity must be a whole number.`);
-      return;
-    }
-
     if (paymentMethod === 'BANK' && !selectedBankAccountId) {
       alert('Please select a Bank Account for Bank Transfer payment');
       focusField('pos-bank-select');
       return;
     }
     if (paymentMethod === 'DIRECT_TO_SUPPLIER' && !selectedSupplierId) {
-      toast.error('Please select a Target Supplier for Direct to Supplier payment');
-      setIsSupplierPickerOpen(true);
+      toast.error('Please select a supplier for Direct to Supplier payment.');
+      focusField('pos-supplier-select');
       return;
     }
     if (paymentMethod === 'SPLIT') {
@@ -827,14 +799,12 @@ export default function POSPage() {
       }
     }
 
-    if (isEffectivelyOffline()) {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
       handleOfflineCheckout();
       return;
     }
 
-    const offlineId = generateUuidV4();
-    pendingClientOfflineIdRef.current = offlineId;
-    checkoutMutation.mutate(offlineId);
+    checkoutMutation.mutate();
   };
 
   const handleHoldBill = () => {
@@ -849,13 +819,18 @@ export default function POSPage() {
   useEffect(() => {
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
       // 1. If any modal is active, let modal handle Escape
-      if (isAddCustomerOpen || isShiftAuditOpen || isHeldOrdersOpen || isHoldConfirmOpen || isSupplierPickerOpen) {
+      if (pendingResumeOrder) {
+        if (e.key === 'Escape') {
+          setPendingResumeOrder(null);
+        }
+        return;
+      }
+      if (isAddCustomerOpen || isShiftAuditOpen || isHeldOrdersOpen || isHoldConfirmOpen) {
         if (e.key === 'Escape') {
           setIsAddCustomerOpen(false);
           setIsShiftAuditOpen(false);
           setIsHeldOrdersOpen(false);
           setIsHoldConfirmOpen(false);
-          setIsSupplierPickerOpen(false);
         }
         return;
       }
@@ -884,12 +859,8 @@ export default function POSPage() {
       // Toggle Slip Mode: Alt + P or F6
       if ((e.altKey && (e.key === 'p' || e.key === 'P')) || e.key === 'F6') {
         e.preventDefault();
-        setSlipMode((prev) => {
-          const next = prev === 'ORIGINAL' ? 'DUPLICATE' : prev === 'DUPLICATE' ? 'BOTH' : 'ORIGINAL';
-          const label = next === 'ORIGINAL' ? 'Original (1 Slip)' : next === 'DUPLICATE' ? 'Duplicate (1 Slip)' : 'Both (2 Slips)';
-          toast.info(`Slip Mode: ${label}`);
-          return next;
-        });
+        setSlipMode((prev) => (prev === 'SINGLE' ? 'DUPLICATE' : 'SINGLE'));
+        toast.info(`Slip Mode: ${slipMode === 'SINGLE' ? 'Duplicate (2 Slips)' : 'Single (1 Slip)'}`);
         return;
       }
 
@@ -900,21 +871,11 @@ export default function POSPage() {
         return;
       }
 
-      // Focus Product Search: Alt + S or F2, or Enter key when idle
+      // Focus Product Search: Alt + S or F2
       if ((e.altKey && (e.key === 's' || e.key === 'S')) || e.key === 'F2') {
         e.preventDefault();
         focusField('pos-product-search', true);
         return;
-      }
-
-      if (e.key === 'Enter' && !e.ctrlKey && !e.altKey && !e.shiftKey) {
-        const active = document.activeElement;
-        const isEditingInput = active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.tagName === 'SELECT');
-        if (!isEditingInput) {
-          e.preventDefault();
-          focusField('pos-product-search', true);
-          return;
-        }
       }
 
       // Focus Amount Paid: Alt + A or F10
@@ -928,13 +889,7 @@ export default function POSPage() {
       if (e.altKey && (e.key === 'm' || e.key === 'M')) {
         e.preventDefault();
         setPaymentMethod((prev) => {
-          const next = prev === 'CASH'
-            ? 'BANK'
-            : prev === 'BANK'
-              ? 'SPLIT'
-              : prev === 'SPLIT'
-                ? 'DIRECT_TO_SUPPLIER'
-                : 'CASH';
+          const next = prev === 'CASH' ? 'BANK' : prev === 'BANK' ? 'SPLIT' : 'CASH';
           if ((next === 'BANK' || next === 'SPLIT') && !selectedBankAccountId && bankAccounts.length > 0) {
             setSelectedBankAccountId(bankAccounts[0].id);
           }
@@ -943,12 +898,7 @@ export default function POSPage() {
             setSplitCashAmount(half);
             setSplitBankAmount(Math.round((total - half) * 100) / 100);
           }
-          if (next === 'DIRECT_TO_SUPPLIER' && !selectedSupplierId) {
-            setIsSupplierPickerOpen(true);
-          } else if (next !== 'DIRECT_TO_SUPPLIER') {
-            setSelectedSupplierId('');
-          }
-          toast.info(`Payment Method: ${next === 'DIRECT_TO_SUPPLIER' ? 'Direct to Supplier' : next}`);
+          toast.info(`Payment Method: ${next}`);
           return next;
         });
         return;
@@ -979,7 +929,7 @@ export default function POSPage() {
             setCart([]);
             setDiscount(0);
             setDeliveryCharges(0);
-            setSlipCharges(0);
+            setSlipCharges(2);
             setAmountPaid('');
             setSplitCashAmount('');
             setSplitBankAmount('');
@@ -998,8 +948,9 @@ export default function POSPage() {
     isShiftAuditOpen,
     isHeldOrdersOpen,
     isHoldConfirmOpen,
-    isSupplierPickerOpen,
+    pendingResumeOrder,
     isCartValid,
+    isSupplierValid,
     paymentMethod,
     selectedBankAccountId,
     selectedSupplierId,
@@ -1013,7 +964,7 @@ export default function POSPage() {
     checkoutMutation,
   ]);
 
-return (
+  return (
     <>
       <div className="flex h-[calc(100vh-4rem)] overflow-hidden bg-slate-50 print:hidden dark:bg-[#0b0d14]">
         {/* LEFT: Product Search & Customer Selection */}
@@ -1024,32 +975,18 @@ return (
               <button
                 type="button"
                 onClick={() => setIsHeldOrdersOpen(true)}
-                className={`flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-bold transition-all shadow-2xs border cursor-pointer ${
-                  heldOrders.length > 0
-                    ? 'bg-amber-500 hover:bg-amber-600 text-white border-amber-600 shadow-amber-500/20'
-                    : 'bg-white hover:bg-slate-100 text-slate-700 border-slate-300 dark:bg-[#161925] dark:hover:bg-[#1c2030] dark:text-slate-200 dark:border-[#23283B]'
-                }`}
+                className={`flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-bold transition-all shadow-2xs border cursor-pointer ${heldOrders.length > 0
+                  ? 'bg-amber-500 hover:bg-amber-600 text-white border-amber-600 shadow-amber-500/20'
+                  : 'bg-white hover:bg-slate-100 text-slate-700 border-slate-300 dark:bg-[#161925] dark:hover:bg-[#1c2030] dark:text-slate-200 dark:border-[#23283B]'
+                  }`}
                 title="View and resume held transactions"
               >
                 <Clock className="w-3.5 h-3.5" />
                 <span>Held Bills</span>
-                <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-black ${
-                  heldOrders.length > 0 ? 'bg-white text-amber-900' : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
-                }`}>
+                <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-black ${heldOrders.length > 0 ? 'bg-white text-amber-900' : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                  }`}>
                   {heldOrders.length}
                 </span>
-              </button>
-
-              <button
-                type="button"
-                tabIndex={-1}
-                data-testid="pos-multiple-size-btn"
-                onClick={() => setIsMultipleSizeOpen(true)}
-                className="flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-bold bg-orange-500 hover:bg-orange-600 text-white shadow-2xs transition-all cursor-pointer whitespace-nowrap"
-                title="Add multiple sizes of a product at once"
-              >
-                <Layers className="w-3.5 h-3.5" />
-                <span>Multiple Size</span>
               </button>
             </div>
 
@@ -1087,7 +1024,7 @@ return (
           {offlinePendingCount > 0 && (
             <div
               data-testid="offline-sync-banner"
-              className="mb-2 px-3.5 py-2.5 bg-amber-500/15 border border-amber-500/80 rounded-xl text-amber-500 flex items-center justify-between shadow-2xs shrink-0"
+              className="mb-2 px-3.5 py-2.5 bg-amber-500/15 border border-amber-500/80 rounded-xl text-amber-500 flex items-center justify-between shadow-2xs shrink-0 animate-pulse"
             >
               <div className="flex items-center gap-2">
                 <AlertCircle className="w-4 h-4 text-amber-500 shrink-0" />
@@ -1096,22 +1033,9 @@ return (
                   ({offlinePendingCount} invoice{offlinePendingCount > 1 ? 's' : ''} stored locally in vault)
                 </span>
               </div>
-              <div className="flex items-center gap-2">
-                {typeof navigator === 'undefined' || navigator.onLine ? (
-                  <button
-                    type="button"
-                    onClick={handleManualSync}
-                    disabled={isSyncingNow}
-                    className="text-[10px] font-extrabold px-2 py-0.5 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 uppercase cursor-pointer disabled:opacity-60"
-                  >
-                    {isSyncingNow ? 'Syncing…' : 'Sync Now'}
-                  </button>
-                ) : (
-                  <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-amber-500 text-slate-950 uppercase">
-                    Vault Active
-                  </span>
-                )}
-              </div>
+              <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-amber-500 text-slate-950 uppercase">
+                Vault Active
+              </span>
             </div>
           )}
 
@@ -1158,9 +1082,7 @@ return (
                 focusField('pos-product-search', true);
               }}
               onEnterSingleMatch={handleEnterSingleMatch}
-              onSelectAndAddToCart={handleSelectAndAddToCart}
               productInputId="pos-product-search"
-              sizeInputId="pos-size-search"
               productInputRef={searchInputRef}
               showLabels={false}
               className="w-full"
@@ -1175,7 +1097,6 @@ return (
                   ? (p.fixed_retail_price_per_kg || p.sale_price)
                   : p.sale_price;
                 const stockKg = Number(p.total_stock_kg ?? p.current_stock ?? 0);
-                const prodUnit = getProductUnit(p);
                 const isOutOfStock = stockKg <= 0;
                 const isHighlighted = idx === highlightedProductIndex;
 
@@ -1188,41 +1109,37 @@ return (
                       setSizeQuery('');
                       setHighlightedProductIndex(0);
                     }}
-                    className={`border rounded-xl p-2.5 flex flex-col justify-between text-left transition-all duration-150 group relative min-h-[105px] max-h-[120px] overflow-hidden cursor-pointer ${
-                      isHighlighted ? 'ring-2 ring-amber-500 scale-[1.02] shadow-lg ' : ''
-                    }${
-                      isOutOfStock
+                    className={`border rounded-xl p-2.5 flex flex-col justify-between text-left transition-all duration-150 group relative min-h-[105px] max-h-[120px] overflow-hidden cursor-pointer ${isHighlighted ? 'ring-2 ring-amber-500 scale-[1.02] shadow-lg ' : ''
+                      }${isOutOfStock
                         ? 'border-amber-300/80 bg-amber-50/40 hover:border-amber-500 shadow-2xs hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.98] dark:bg-amber-950/20 dark:border-amber-900/40'
                         : 'bg-white border-slate-300/80 shadow-[0_6px_16px_rgba(15,23,42,0.22),0_2px_6px_rgba(15,23,42,0.12)] hover:border-blue-500 hover:shadow-[0_10px_24px_rgba(15,23,42,0.30),0_4px_10px_rgba(37,99,235,0.20)] hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.98] dark:bg-[#121520] dark:border-[#23283B] hover:dark:border-blue-500/80 dark:shadow-[0_4px_14px_rgba(0,0,0,0.4)]'
-                    }`}
+                      }`}
                     title={
                       isOutOfStock
-                        ? `${p.name} - Rs. ${displayPrice} / ${prodUnit} (${stockKg} ${prodUnit} Available - Overdraft Sale)`
-                        : `${p.name} - Rs. ${displayPrice} / ${prodUnit} (${stockKg} ${prodUnit} Available)`
+                        ? `${p.name} - Rs. ${displayPrice} / KG (${stockKg} KG Available - Overdraft Sale)`
+                        : `${p.name} - Rs. ${displayPrice} / KG (${stockKg} KG Available)`
                     }
                   >
                     {/* Top: Category & Stock Badge */}
                     <div className="flex items-center justify-between gap-1 w-full mb-0.5">
                       <span
-                        className={`text-[9px] font-bold px-1.5 py-0.5 rounded truncate max-w-[50%] ${
-                          isOutOfStock ? 'text-amber-800 bg-amber-100/80 dark:bg-amber-900/40 dark:text-amber-300' : 'text-slate-500 bg-slate-100 dark:bg-slate-800 dark:text-slate-400'
-                        }`}
+                        className={`text-[9px] font-bold px-1.5 py-0.5 rounded truncate max-w-[50%] ${isOutOfStock ? 'text-amber-800 bg-amber-100/80 dark:bg-amber-900/40 dark:text-amber-300' : 'text-slate-500 bg-slate-100 dark:bg-slate-800 dark:text-slate-400'
+                          }`}
                       >
                         {p.category || p.category_name || 'Item'}
                       </span>
                       {isOutOfStock ? (
-                        <span className="text-[9px] font-black px-1.5 py-0.5 rounded shrink-0 bg-amber-500 text-white shadow-2xs uppercase tracking-tight" title={`0 ${prodUnit} on shelf - Overdraft enabled`}>
-                          {stockKg} {prodUnit}
+                        <span className="text-[9px] font-black px-1.5 py-0.5 rounded shrink-0 bg-amber-500 text-white shadow-2xs uppercase tracking-tight" title="0 KG on shelf - Overdraft enabled">
+                          {stockKg} KG
                         </span>
                       ) : (
                         <span
-                          className={`text-[9px] font-bold px-1.5 py-0.5 rounded shrink-0 ${
-                            stockKg > 10
-                              ? 'text-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 dark:text-emerald-400 dark:border dark:border-emerald-800/40'
-                              : 'text-amber-700 bg-amber-50 dark:bg-amber-950/40 dark:text-amber-400 dark:border dark:border-amber-800/40'
-                          }`}
+                          className={`text-[9px] font-bold px-1.5 py-0.5 rounded shrink-0 ${stockKg > 10
+                            ? 'text-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 dark:text-emerald-400 dark:border dark:border-emerald-800/40'
+                            : 'text-amber-700 bg-amber-50 dark:bg-amber-950/40 dark:text-amber-400 dark:border dark:border-amber-800/40'
+                            }`}
                         >
-                          {stockKg} {prodUnit}
+                          {stockKg} KG
                         </span>
                       )}
                     </div>
@@ -1230,9 +1147,8 @@ return (
                     {/* Middle: Product Title */}
                     <div className="my-auto py-0.5">
                       <p
-                        className={`font-bold text-xs line-clamp-2 leading-snug transition-colors ${
-                          isOutOfStock ? 'text-amber-950/90 dark:text-amber-200' : 'text-slate-800 group-hover:text-blue-600 dark:text-slate-100 group-hover:dark:text-blue-400'
-                        }`}
+                        className={`font-bold text-xs line-clamp-2 leading-snug transition-colors ${isOutOfStock ? 'text-amber-950/90 dark:text-amber-200' : 'text-slate-800 group-hover:text-blue-600 dark:text-slate-100 group-hover:dark:text-blue-400'
+                          }`}
                       >
                         {formatProductTitle(p.name, p.size)}
                       </p>
@@ -1248,30 +1164,26 @@ return (
 
                     {/* Bottom: Price & Quick Add */}
                     <div
-                      className={`flex items-end justify-between pt-1 border-t mt-0.5 w-full ${
-                        isOutOfStock ? 'border-amber-200 dark:border-amber-900/40' : 'border-slate-100 dark:border-[#1e2235]'
-                      }`}
+                      className={`flex items-end justify-between pt-1 border-t mt-0.5 w-full ${isOutOfStock ? 'border-amber-200 dark:border-amber-900/40' : 'border-slate-100 dark:border-[#1e2235]'
+                        }`}
                     >
                       <div>
                         <span
-                          className={`text-[8px] font-semibold uppercase block leading-none ${
-                            isOutOfStock ? 'text-amber-600 dark:text-amber-400' : 'text-slate-400 dark:text-slate-500'
-                          }`}
+                          className={`text-[8px] font-semibold uppercase block leading-none ${isOutOfStock ? 'text-amber-600 dark:text-amber-400' : 'text-slate-400 dark:text-slate-500'
+                            }`}
                         >
                           Rate
                         </span>
                         <span
-                          className={`font-black text-xs leading-tight ${
-                            isOutOfStock ? 'text-amber-700 dark:text-amber-400' : 'text-blue-600 dark:text-blue-400'
-                          }`}
+                          className={`font-black text-xs leading-tight ${isOutOfStock ? 'text-amber-700 dark:text-amber-400' : 'text-blue-600 dark:text-blue-400'
+                            }`}
                         >
                           Rs. {displayPrice}
                           <span
-                            className={`text-[9px] font-medium ml-0.5 ${
-                              isOutOfStock ? 'text-amber-600 dark:text-amber-400' : 'text-slate-500 dark:text-slate-400'
-                            }`}
+                            className={`text-[9px] font-medium ml-0.5 ${isOutOfStock ? 'text-amber-600 dark:text-amber-400' : 'text-slate-500 dark:text-slate-400'
+                              }`}
                           >
-                            /{prodUnit}
+                            /KG
                           </span>
                         </span>
                       </div>
@@ -1337,89 +1249,68 @@ return (
           </div>
         </div>
 
-      {/* RIGHT: Cart & Locked Payment Panel (Compact Width w-[350px]) */}
-      <div className="w-[340px] xl:w-[360px] h-full min-h-0 flex flex-col bg-white shadow-[-4px_0_15px_-3px_rgba(0,0,0,0.05)] z-10 shrink-0 dark:bg-[#0c101c] dark:border-l dark:border-[#1e2235]">
-        {/* Slim Cart Header */}
-        <div className="px-3 py-1.5 border-b border-slate-100 bg-slate-50/70 flex items-center justify-between shrink-0 dark:bg-[#111524] dark:border-[#1e2235]">
-          <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600 flex items-center gap-1.5 dark:text-slate-300">
-            <ShoppingCart className="w-3.5 h-3.5 text-blue-600 dark:text-sky-400" />
-            <span>Cart ({cart.length})</span>
-          </span>
-          <span className="text-[11px] font-bold font-mono text-slate-600 dark:text-slate-400">
-            {cartQtySummary} • Sub: Rs. {subtotal.toLocaleString()}
-          </span>
-        </div>
-
-        {/* Cart Item List (Guaranteed visible height on all laptop viewports) */}
-        <div className="flex-1 min-h-[180px] overflow-y-auto px-3 py-1 flex flex-col divide-y divide-slate-100 dark:divide-[#1e2235]">
-          {cart.length === 0 ? (
-            <div className="text-center text-slate-400 my-auto py-8 dark:text-slate-500">
-              <ShoppingCart className="w-10 h-10 mx-auto text-slate-300 mb-2 dark:text-slate-600" />
-              <p className="font-semibold text-slate-600 text-xs dark:text-slate-400">Cart is empty</p>
-              <p className="text-[11px] text-slate-400 mt-0.5 dark:text-slate-500">Select products from the left to start billing.</p>
-            </div>
-          ) : (
-            cart.map((item, cartIdx) => {
-              const isItemPcs = item.base_unit === 'PCS' || isPcsUnit(item.selected_unit);
-              const unitMultiplier = isItemPcs
-                ? 1.0
-                : (item.selected_unit.toLowerCase() === 'bag' || item.selected_unit.toLowerCase() === 'bora')
+        {/* RIGHT: Cart & Locked Payment Panel (Compact Width w-[350px]) */}
+        <div className="w-[340px] xl:w-[350px] flex flex-col bg-white shadow-[-4px_0_15px_-3px_rgba(0,0,0,0.05)] z-10 shrink-0 dark:bg-[#0c101c] dark:border-l dark:border-[#1e2235]">
+          {/* Cart Item List */}
+          <div className="flex-1 overflow-y-auto px-3 py-1 flex flex-col divide-y divide-slate-100 dark:divide-[#1e2235]">
+            {cart.length === 0 ? (
+              <div className="text-center text-slate-400 my-auto py-8 dark:text-slate-500">
+                <ShoppingCart className="w-10 h-10 mx-auto text-slate-300 mb-2 dark:text-slate-600" />
+                <p className="font-semibold text-slate-600 text-xs dark:text-slate-400">Cart is empty</p>
+                <p className="text-[11px] text-slate-400 mt-0.5 dark:text-slate-500">Select products from the left to start billing.</p>
+              </div>
+            ) : (
+              cart.map((item, cartIdx) => {
+                const unitMultiplier = (item.selected_unit.toLowerCase() === 'bag' || item.selected_unit.toLowerCase() === 'bora')
                   ? item.bag_weight_kg
                   : 1.0;
 
-              const itemQtyKg = (Number(item.quantity) || 0) * unitMultiplier;
-              const liveStockKg = Number(item.current_stock || 0);
-              const isOverdraft = itemQtyKg > liveStockKg;
-              const deferredQtyKg = Math.max(0, itemQtyKg - Math.max(0, liveStockKg));
-              const stockUnitLabel = isItemPcs ? 'PCS' : 'KG';
+                const itemQtyKg = (Number(item.quantity) || 0) * unitMultiplier;
+                const liveStockKg = Number(item.current_stock || 0);
+                const isOverdraft = itemQtyKg > liveStockKg;
+                const deferredQtyKg = Math.max(0, itemQtyKg - Math.max(0, liveStockKg));
 
-              return (
-                <div
-                  key={item.product_id}
-                  className={`py-2 px-0.5 transition-all ${
-                    isOverdraft ? 'bg-amber-50/50 -mx-1 px-1.5 rounded dark:bg-amber-950/30' : ''
-                  }`}
-                >
-                  {/* Top: Product Name & Delete Button */}
-                  <div className="flex justify-between items-center gap-1">
-                    <div className="flex items-center gap-1.5 truncate">
-                      <span className="font-bold text-slate-800 text-xs truncate dark:text-white" title={item.productName}>
-                        {item.productName}
-                      </span>
-                      {isOverdraft && (
-                        <span
-                          className="text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-amber-100 border border-amber-300 text-amber-800 dark:bg-amber-950/60 dark:border-amber-700 dark:text-amber-300 uppercase tracking-tight shrink-0"
-                          title={`Available Stock: ${liveStockKg} ${stockUnitLabel} | Backorder: ${deferredQtyKg.toFixed(isItemPcs ? 0 : 1)} ${stockUnitLabel} deferred`}
-                        >
-                          Overdraft
+                return (
+                  <div
+                    key={item.product_id}
+                    className={`py-2 px-0.5 transition-all ${isOverdraft ? 'bg-amber-50/50 -mx-1 px-1.5 rounded dark:bg-amber-950/30' : ''
+                      }`}
+                  >
+                    {/* Top: Product Name & Delete Button */}
+                    <div className="flex justify-between items-center gap-1">
+                      <div className="flex items-center gap-1.5 truncate">
+                        <span className="font-bold text-slate-800 text-xs truncate dark:text-white" title={item.productName}>
+                          {item.productName}
                         </span>
-                      )}
+                        {isOverdraft && (
+                          <span
+                            className="text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-amber-100 border border-amber-300 text-amber-800 dark:bg-amber-950/60 dark:border-amber-700 dark:text-amber-300 uppercase tracking-tight shrink-0"
+                            title={`Available Stock: ${liveStockKg} KG | Backorder: ${deferredQtyKg.toFixed(1)} KG deferred`}
+                          >
+                            Overdraft
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => removeFromCart(item.product_id)}
+                        className="text-slate-400 hover:text-red-600 p-0.5 transition-colors shrink-0 dark:hover:text-red-400 cursor-pointer"
+                        title="Remove item"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => removeFromCart(item.product_id)}
-                      className="text-slate-400 hover:text-red-600 p-0.5 transition-colors shrink-0 dark:hover:text-red-400 cursor-pointer"
-                      title="Remove item"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
 
-                  {isOverdraft && (
-                    <div className="flex items-center gap-1 text-[10px] text-amber-800 bg-amber-50/90 p-1 rounded border border-amber-300/80 font-medium my-1 dark:bg-amber-950/40 dark:border-amber-800/60 dark:text-amber-300">
-                      <AlertCircle className="w-3 h-3 shrink-0 text-amber-600 dark:text-amber-400" />
-                      Backorder: {deferredQtyKg.toFixed(isItemPcs ? 0 : 1)} {stockUnitLabel} deferred to pending delivery
-                    </div>
-                  )}
+                    {isOverdraft && (
+                      <div className="flex items-center gap-1 text-[10px] text-amber-800 bg-amber-50/90 p-1 rounded border border-amber-300/80 font-medium my-1 dark:bg-amber-950/40 dark:border-amber-800/60 dark:text-amber-300">
+                        <AlertCircle className="w-3 h-3 shrink-0 text-amber-600 dark:text-amber-400" />
+                        Backorder: {deferredQtyKg.toFixed(1)} KG deferred to pending delivery
+                      </div>
+                    )}
 
-                  {/* Bottom: Unit, Quantity & Line Total Price (Editable custom price) */}
-                  <div className="flex justify-between items-center gap-2 mt-1">
-                    <div className="flex items-center gap-1.5">
-                      {isItemPcs ? (
-                        <span className="text-[11px] bg-indigo-50 border border-indigo-200 rounded px-2 py-0.5 font-bold text-indigo-700 dark:bg-indigo-950/40 dark:border-indigo-700/60 dark:text-indigo-300">
-                          PCS
-                        </span>
-                      ) : (
+                    {/* Bottom: Unit, Quantity & Line Total Price (Editable custom price) */}
+                    <div className="flex justify-between items-center gap-2 mt-1">
+                      <div className="flex items-center gap-1.5">
                         <select
                           value={item.selected_unit}
                           onChange={(e) => updateCartItem(item.product_id, { selected_unit: e.target.value })}
@@ -1428,164 +1319,182 @@ return (
                           <option value="KG">KG</option>
                           <option value="Bag">Bag ({item.bag_weight_kg}k)</option>
                         </select>
-                      )}
 
-                      <input
-                        id={`pos-cart-qty-${item.product_id}`}
-                        type="number"
-                        step={isItemPcs ? 1 : 'any'}
-                        min={isItemPcs ? 1 : 0.001}
-                        value={item.quantity === '' ? '' : item.quantity}
-                        onFocus={(e) => e.target.select()}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          updateCartItem(item.product_id, {
-                            quantity: val === '' ? '' : (parseFloat(val) || 0),
-                          });
-                        }}
-                        onBlur={() => {
-                          if (item.quantity === '' || Number(item.quantity) <= 0) {
-                            updateCartItem(item.product_id, { quantity: 1 });
-                          }
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            e.preventDefault();
-                            if (e.shiftKey) {
-                              focusField('pos-product-search', true);
-                            } else {
-                              focusField(`pos-cart-price-${item.product_id}`, true);
-                            }
-                          } else if (e.key === 'ArrowDown') {
-                            e.preventDefault();
-                            if (cartIdx < cart.length - 1) {
-                              focusField(`pos-cart-qty-${cart[cartIdx + 1].product_id}`, true);
-                            } else {
-                              focusField('pos-amount-paid', true);
-                            }
-                          } else if (e.key === 'ArrowUp') {
-                            e.preventDefault();
-                            if (cartIdx > 0) {
-                              focusField(`pos-cart-qty-${cart[cartIdx - 1].product_id}`, true);
-                            } else {
-                              focusField('pos-product-search', true);
-                            }
-                          } else if ((e.altKey && e.key === 'Delete') || (e.ctrlKey && e.key === 'Backspace')) {
-                            e.preventDefault();
-                            removeFromCart(item.product_id);
-                            if (cart.length > 1) {
-                              const nextId = cartIdx > 0 ? cart[cartIdx - 1].product_id : cart[cartIdx + 1].product_id;
-                              focusField(`pos-cart-qty-${nextId}`, true);
-                            } else {
-                              focusField('pos-product-search', true);
-                            }
-                          }
-                        }}
-                        className="w-14 text-center text-xs font-bold border border-slate-300 rounded py-0.5 px-1 bg-white focus:outline-none focus:ring-1 focus:ring-blue-500 shadow-2xs dark:bg-[#161925] dark:border-[#2D3349] dark:text-white"
-                      />
-
-                      <div className="flex items-center gap-0.5">
-                        <span className="text-[10px] text-slate-500 font-semibold font-mono dark:text-slate-400">
-                          @
-                        </span>
                         <input
-                          id={`pos-cart-price-${item.product_id}`}
+                          id={`pos-cart-qty-${item.product_id}`}
                           type="number"
                           step="any"
-                          min={0}
-                          value={(item.price !== undefined ? item.price : item.unit_price) === '' ? '' : (item.price !== undefined ? item.price : item.unit_price)}
+                          min={0.001}
+                          value={item.quantity === '' ? '' : item.quantity}
                           onFocus={(e) => e.target.select()}
                           onChange={(e) => {
                             const val = e.target.value;
-                            const parsedVal = val === '' ? '' : (parseFloat(val) || 0);
                             updateCartItem(item.product_id, {
-                              price: parsedVal,
-                              unit_price: parsedVal,
+                              quantity: val === '' ? '' : (parseFloat(val) || 0),
                             });
                           }}
                           onBlur={() => {
-                            const cur = item.price !== undefined ? item.price : item.unit_price;
-                            if (cur === '' || Number(cur) < 0) {
-                              updateCartItem(item.product_id, { price: 0, unit_price: 0 });
+                            if (item.quantity === '' || Number(item.quantity) <= 0) {
+                              updateCartItem(item.product_id, { quantity: 1 });
                             }
                           }}
                           onKeyDown={(e) => {
                             if (e.key === 'Enter') {
                               e.preventDefault();
-                              focusField('pos-product-search', true);
-                            } else if (e.key === 'ArrowUp') {
-                              e.preventDefault();
-                              focusField(`pos-cart-qty-${item.product_id}`, true);
+                              if (e.shiftKey) {
+                                focusField('pos-product-search', true);
+                              } else {
+                                focusField(`pos-cart-price-${item.product_id}`, true);
+                              }
                             } else if (e.key === 'ArrowDown') {
                               e.preventDefault();
                               if (cartIdx < cart.length - 1) {
-                                focusField(`pos-cart-price-${cart[cartIdx + 1].product_id}`, true);
+                                focusField(`pos-cart-qty-${cart[cartIdx + 1].product_id}`, true);
                               } else {
                                 focusField('pos-amount-paid', true);
+                              }
+                            } else if (e.key === 'ArrowUp') {
+                              e.preventDefault();
+                              if (cartIdx > 0) {
+                                focusField(`pos-cart-qty-${cart[cartIdx - 1].product_id}`, true);
+                              } else {
+                                focusField('pos-product-search', true);
                               }
                             } else if ((e.altKey && e.key === 'Delete') || (e.ctrlKey && e.key === 'Backspace')) {
                               e.preventDefault();
                               removeFromCart(item.product_id);
-                              focusField('pos-product-search', true);
+                              if (cart.length > 1) {
+                                const nextId = cartIdx > 0 ? cart[cartIdx - 1].product_id : cart[cartIdx + 1].product_id;
+                                focusField(`pos-cart-qty-${nextId}`, true);
+                              } else {
+                                focusField('pos-product-search', true);
+                              }
                             }
                           }}
-                          className="w-16 text-center text-xs font-bold border border-slate-300 rounded py-0.5 px-1 bg-white focus:outline-none focus:ring-1 focus:ring-blue-500 shadow-2xs dark:bg-[#161925] dark:border-[#2D3349] dark:text-white font-mono"
-                          title="Override selling price"
+                          className="w-14 text-center text-xs font-bold border border-slate-300 rounded py-0.5 px-1 bg-white focus:outline-none focus:ring-1 focus:ring-blue-500 shadow-2xs dark:bg-[#161925] dark:border-[#2D3349] dark:text-white"
                         />
+
+                        <div className="flex items-center gap-0.5">
+                          <span className="text-[10px] text-slate-500 font-semibold font-mono dark:text-slate-400">
+                            @
+                          </span>
+                          <input
+                            id={`pos-cart-price-${item.product_id}`}
+                            type="number"
+                            step="any"
+                            min={0}
+                            value={(item.price !== undefined ? item.price : item.unit_price) === '' ? '' : (item.price !== undefined ? item.price : item.unit_price)}
+                            onFocus={(e) => e.target.select()}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              const parsedVal = val === '' ? '' : (parseFloat(val) || 0);
+                              updateCartItem(item.product_id, {
+                                price: parsedVal,
+                                unit_price: parsedVal,
+                              });
+                            }}
+                            onBlur={() => {
+                              const cur = item.price !== undefined ? item.price : item.unit_price;
+                              if (cur === '' || Number(cur) < 0) {
+                                updateCartItem(item.product_id, { price: 0, unit_price: 0 });
+                              }
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                focusField('pos-product-search', true);
+                              } else if (e.key === 'ArrowUp') {
+                                e.preventDefault();
+                                focusField(`pos-cart-qty-${item.product_id}`, true);
+                              } else if (e.key === 'ArrowDown') {
+                                e.preventDefault();
+                                if (cartIdx < cart.length - 1) {
+                                  focusField(`pos-cart-price-${cart[cartIdx + 1].product_id}`, true);
+                                } else {
+                                  focusField('pos-amount-paid', true);
+                                }
+                              } else if ((e.altKey && e.key === 'Delete') || (e.ctrlKey && e.key === 'Backspace')) {
+                                e.preventDefault();
+                                removeFromCart(item.product_id);
+                                focusField('pos-product-search', true);
+                              }
+                            }}
+                            className="w-16 text-center text-xs font-bold border border-slate-300 rounded py-0.5 px-1 bg-white focus:outline-none focus:ring-1 focus:ring-blue-500 shadow-2xs dark:bg-[#161925] dark:border-[#2D3349] dark:text-white font-mono"
+                            title="Override selling price"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="text-right shrink-0">
+                        <span className="text-xs font-black text-slate-900 block font-mono dark:text-white">
+                          Rs. {((Number(item.quantity) || 0) * (Number(item.price !== undefined ? item.price : item.unit_price) || 0)).toLocaleString()}
+                        </span>
                       </div>
                     </div>
-
-                    <div className="text-right shrink-0">
-                      <span className="text-xs font-black text-slate-900 block font-mono dark:text-white">
-                        Rs. {((Number(item.quantity) || 0) * (Number(item.price !== undefined ? item.price : item.unit_price) || 0)).toLocaleString()}
-                      </span>
-                    </div>
                   </div>
-                </div>
-              );
-            })
-          )}
-        </div>
+                );
+              })
+            )}
+          </div>
 
-        {/* Footer Payment Form (Scrolls internally only on short viewports / Split mode, keeping Cart & Actions visible) */}
-        <div className="bg-slate-50 border-t border-slate-200 flex flex-col max-h-[60%] min-h-0 dark:bg-[#0c101c] dark:border-[#1e2235]">
-          <div className="px-3 pt-2 pb-1.5 overflow-y-auto flex flex-col gap-1.5 min-h-0">
-            {/* Compact Adjustments Row (Discount, Delivery, smaller Slip Rs) */}
-            <div className="grid grid-cols-12 gap-1.5">
-              <div className="col-span-5">
-                <label className="text-[10px] font-semibold text-slate-500 block mb-0.5 truncate dark:text-slate-400">
-                  Discount
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  value={discount || ''}
-                  onChange={(e) => setDiscount(parseFloat(e.target.value) || 0)}
-                  className={`w-full text-right text-xs font-bold rounded-md py-1 px-1.5 ${
-                    isCashier ? 'bg-slate-100 text-slate-400 cursor-not-allowed border border-slate-200 dark:bg-slate-800 dark:text-slate-500 dark:border-slate-700' : 'bg-white border border-slate-300 dark:bg-[#161925] dark:border-[#2D3349] dark:text-white'
+          {/* Footer Payment Form */}
+          <div className="p-3 bg-slate-50 border-t border-slate-200 flex flex-col gap-2 dark:bg-[#0c101c] dark:border-[#1e2235]">
+            <div className="flex justify-between items-center text-xs text-slate-600 font-medium dark:text-slate-400">
+              <span>Total Weight</span>
+              <span className="font-bold text-slate-800 dark:text-white">{formattedTotalWeight} KG</span>
+            </div>
+
+            <div className="flex justify-between items-center text-xs text-slate-600 font-medium dark:text-slate-400">
+              <span>Subtotal</span>
+              <span className="font-bold text-slate-800 dark:text-white">Rs. {subtotal.toLocaleString()}</span>
+            </div>
+
+            <div className="flex justify-between items-center text-xs text-slate-600 font-medium dark:text-slate-400">
+              <span className="flex items-center gap-1">
+                Discount
+              </span>
+              <input
+                type="number"
+                min={0}
+                value={discount || ''}
+                onChange={(e) => setDiscount(parseFloat(e.target.value) || 0)}
+                className={`w-20 text-right text-xs font-bold rounded py-0.5 px-2 ${isCashier ? 'bg-slate-100 text-slate-400 cursor-not-allowed border border-slate-200 dark:bg-slate-800 dark:text-slate-500 dark:border-slate-700' : 'bg-white border border-slate-300 dark:bg-[#161925] dark:border-[#2D3349] dark:text-white'
                   }`}
-                  disabled={isCashier}
-                  placeholder="0"
-                />
-              </div>
+                disabled={isCashier}
+                placeholder="0"
+              />
+            </div>
 
-              <div className="col-span-4">
-                <label className="text-[10px] font-semibold text-slate-500 block mb-0.5 truncate dark:text-slate-400">
-                  Delivery (Rs)
-                </label>
-                <input
-                  type="number"
-                  min="0"
-                  value={deliveryCharges || ''}
-                  onChange={(e) => setDeliveryCharges(Math.max(0, parseFloat(e.target.value) || 0))}
-                  className="w-full text-right text-xs font-bold rounded-md py-1 px-1.5 bg-white border border-slate-300 dark:bg-[#161925] dark:border-[#2D3349] dark:text-white"
-                  placeholder="0"
-                />
-              </div>
+            <div className="flex justify-between items-center text-xs text-slate-600 font-medium dark:text-slate-400">
+              <span className="flex items-center gap-1">
+                Delivery / Freight (Rs)
+              </span>
+              <input
+                type="number"
+                min="0"
+                value={deliveryCharges || ''}
+                onChange={(e) => setDeliveryCharges(Math.max(0, parseFloat(e.target.value) || 0))}
+                className="w-20 text-right text-xs font-bold rounded py-0.5 px-2 bg-white border border-slate-300 dark:bg-[#161925] dark:border-[#2D3349] dark:text-white"
+                placeholder="0"
+              />
+            </div>
+
+            <div className="flex justify-between items-center text-xs text-slate-600 font-medium dark:text-slate-400">
+              <span className="flex items-center gap-1">
+                Slip Charges (Rs)
+              </span>
+              <input
+                type="number"
+                min="0"
+                value={slipCharges === 0 ? '0' : (slipCharges || '')}
+                onChange={(e) => setSlipCharges(e.target.value === '' ? 0 : Math.max(0, parseFloat(e.target.value) || 0))}
+                className="w-20 text-right text-xs font-bold rounded py-0.5 px-2 bg-white border border-slate-300 dark:bg-[#161925] dark:border-[#2D3349] dark:text-white"
+                placeholder="2"
+              />
             </div>
 
             {hasCreditBalance && availableCredit > 0 && (
-              <div className="flex justify-between items-center text-[11px] font-bold bg-emerald-100/90 text-emerald-950 px-2 py-1 rounded-lg border border-emerald-300 shadow-2xs dark:bg-emerald-950/40 dark:border-emerald-800/60 dark:text-emerald-300">
+              <div className="flex justify-between items-center text-xs font-bold bg-emerald-100/90 text-emerald-950 p-2 rounded-lg border border-emerald-300 shadow-2xs dark:bg-emerald-950/40 dark:border-emerald-800/60 dark:text-emerald-300">
                 <span className="flex items-center gap-1">
                   <RotateCcw className="w-3 h-3 text-emerald-700 dark:text-emerald-400" />
                   Credit Applied:
@@ -1596,122 +1505,153 @@ return (
               </div>
             )}
 
-            {/* Payment Method & Amount Paid */}
-            <div className="grid grid-cols-12 gap-1.5 items-end">
-              <div className={paymentMethod === 'SPLIT' ? 'col-span-12' : 'col-span-7'}>
-                <label className="text-[10px] font-bold text-slate-700 block mb-0.5 dark:text-slate-300">
-                  Payment Method
-                </label>
-                <select
-                  value={paymentMethod}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    setPaymentMethod(val);
-                    if ((val === 'BANK' || val === 'SPLIT') && !selectedBankAccountId && bankAccounts.length > 0) {
-                      setSelectedBankAccountId(bankAccounts[0].id);
-                    }
-                    if (val === 'SPLIT') {
-                      const half = Math.round((total / 2) * 100) / 100;
-                      setSplitCashAmount(half);
-                      setSplitBankAmount(Math.round((total - half) * 100) / 100);
-                    }
-                    if (val === 'DIRECT_TO_SUPPLIER') {
-                      if (!selectedSupplierId) {
-                        setIsSupplierPickerOpen(true);
+            <div className="flex justify-between items-center pt-1.5 border-t border-slate-200 dark:border-[#1e2235]">
+              <span className="text-xs text-slate-800 font-bold dark:text-white">
+                {appliedCredit > 0 ? 'Net Payable' : 'Grand Total'}
+              </span>
+              <span className="text-base text-blue-600 font-black font-mono dark:text-sky-400">Rs. {total.toLocaleString()}</span>
+            </div>
+
+            {/* Payment Method Dropdown (Cash in Drawer, Bank Transfer, or Split Payment) */}
+            <div>
+              <label className="text-[11px] font-bold text-slate-700 block mb-0.5 dark:text-slate-300">
+                Payment Method
+              </label>
+              <select
+                value={paymentMethod}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setPaymentMethod(val);
+                  if ((val === 'BANK' || val === 'SPLIT') && !selectedBankAccountId && bankAccounts.length > 0) {
+                    setSelectedBankAccountId(bankAccounts[0].id);
+                  }
+                  if (val === 'SPLIT') {
+                    const half = Math.round((total / 2) * 100) / 100;
+                    setSplitCashAmount(half);
+                    setSplitBankAmount(Math.round((total - half) * 100) / 100);
+                  }
+                  if (val === 'DIRECT_TO_SUPPLIER') {
+                    focusField('pos-supplier-select');
+                  }
+                }}
+                className="w-full text-xs font-bold rounded-lg py-1.5 px-2 border border-slate-300 bg-white focus:ring-1 focus:ring-blue-500 cursor-pointer dark:bg-[#161925] dark:border-[#2D3349] dark:text-white"
+              >
+                <option value="CASH">💵 Cash in Drawer (CASH)</option>
+                <option value="BANK">🏦 Bank Transfer</option>
+                <option value="SPLIT">🔀 Split Payment (Cash + Bank)</option>
+                <option value="DIRECT_TO_SUPPLIER">🤝 Direct to Supplier</option>
+              </select>
+            </div>
+
+            {/* Direct to Supplier Searchable Selector */}
+            {paymentMethod === 'DIRECT_TO_SUPPLIER' && (
+              <div>
+                <div className="flex justify-between items-center mb-0.5">
+                  <label className="text-[11px] font-bold text-slate-700 block dark:text-slate-300">
+                    Select Supplier <span className="text-red-500">*</span>
+                  </label>
+                  {isLoadingSuppliers && (
+                    <span className="text-[10px] text-slate-400 italic">Loading suppliers...</span>
+                  )}
+                </div>
+                <SearchableCombobox
+                  id="pos-supplier-select"
+                  options={supplierOptions}
+                  value={selectedSupplierId}
+                  onChange={(val) => setSelectedSupplierId(val)}
+                  placeholder={isLoadingSuppliers ? "Loading suppliers..." : "Search active supplier..."}
+                  className="w-full text-xs font-semibold"
+                />
+                {!selectedSupplierId && (
+                  <p className="mt-1 text-[10px] text-red-500 font-medium">
+                    Please select a supplier to route payment directly to their ledger.
+                  </p>
+                )}
+              </div>
+            )}
+
+            {/* Standard Single Amount Paid Input (when CASH or BANK) */}
+            {paymentMethod !== 'SPLIT' && (
+              <div>
+                <div className="flex justify-between items-center mb-0.5">
+                  <label className="text-[11px] font-bold text-slate-700 flex items-center gap-1.5 dark:text-slate-300">
+                    <span>Amount Paid</span>
+                    {amountPaid === '' && total > 0 && (
+                      <span className="text-[10px] text-emerald-600 font-semibold bg-emerald-50 px-1 rounded border border-emerald-200 dark:bg-emerald-950/40 dark:border-emerald-800 dark:text-emerald-300">
+                        Auto: Full (Rs. {total.toLocaleString()})
+                      </span>
+                    )}
+                  </label>
+                  <div className="flex gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setAmountPaid(0)}
+                      className="text-[9px] font-bold text-blue-600 bg-blue-50 hover:bg-blue-100 px-1.5 py-0.5 rounded border border-blue-200 transition cursor-pointer dark:bg-blue-950/40 dark:border-blue-800 dark:text-blue-300 dark:hover:bg-blue-900/50"
+                    >
+                      Rs. 0 (Credit)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAmountPaid(total)}
+                      className="text-[9px] font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 px-1.5 py-0.5 rounded border border-emerald-200 transition cursor-pointer dark:bg-emerald-950/40 dark:border-emerald-800 dark:text-emerald-300 dark:hover:bg-emerald-900/50"
+                    >
+                      Full (Rs. {total.toLocaleString()})
+                    </button>
+                  </div>
+                </div>
+                <input
+                  id="pos-amount-paid"
+                  type="number"
+                  min={0}
+                  value={amountPaid === '' ? '' : amountPaid}
+                  onFocus={(e) => e.target.select()}
+                  onChange={(e) => setAmountPaid(e.target.value === '' ? '' : Math.max(0, parseFloat(e.target.value) || 0))}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleCompleteSale();
+                    } else if (e.key === 'ArrowUp') {
+                      e.preventDefault();
+                      if (cart.length > 0) {
+                        focusField(`pos-cart-qty-${cart[cart.length - 1].product_id}`, true);
+                      } else {
+                        focusField('pos-product-search', true);
                       }
-                    } else {
-                      setSelectedSupplierId('');
                     }
                   }}
-                  className="w-full text-xs font-bold rounded-lg py-1.5 px-2 border border-slate-300 bg-white focus:ring-1 focus:ring-blue-500 cursor-pointer dark:bg-[#161925] dark:border-[#2D3349] dark:text-white"
-                >
-                  <option value="CASH">💵 Cash in Drawer</option>
-                  <option value="BANK">🏦 Bank Transfer</option>
-                  <option value="SPLIT">🔀 Split (Cash + Bank)</option>
-                  <option value="DIRECT_TO_SUPPLIER">🤝 Direct to Supplier</option>
-                </select>
-              </div>
-
-              {paymentMethod !== 'SPLIT' && (
-                <>
-                  <div className="col-span-5">
-                    <div className="flex justify-between items-center mb-0.5">
-                      <label className="text-[10px] font-bold text-slate-700 dark:text-slate-300">
-                        Amount Paid
-                      </label>
-                      <div className="flex gap-1">
-                        <button
-                          type="button"
-                          onClick={() => setAmountPaid(0)}
-                          title="Set Rs. 0 (Credit)"
-                          className="text-[9px] font-bold text-blue-600 bg-blue-50 hover:bg-blue-100 px-1 py-0.2 rounded border border-blue-200 transition cursor-pointer dark:bg-blue-950/40 dark:border-blue-800 dark:text-blue-300"
-                        >
-                          0
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setAmountPaid(total)}
-                          title={`Full Rs. ${total.toLocaleString()}`}
-                          className="text-[9px] font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 px-1 py-0.2 rounded border border-emerald-200 transition cursor-pointer dark:bg-emerald-950/40 dark:border-emerald-800 dark:text-emerald-300"
-                        >
-                          Full
-                        </button>
-                      </div>
-                    </div>
-                    <input
-                      id="pos-amount-paid"
-                      type="number"
-                      min={0}
-                      value={amountPaid === '' ? '' : amountPaid}
-                      onFocus={(e) => e.target.select()}
-                      onChange={(e) => setAmountPaid(e.target.value === '' ? '' : Math.max(0, parseFloat(e.target.value) || 0))}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          handleCompleteSale();
-                        } else if (e.key === 'ArrowUp') {
-                          e.preventDefault();
-                          if (cart.length > 0) {
-                            focusField(`pos-cart-qty-${cart[cart.length - 1].product_id}`, true);
-                          } else {
-                            focusField('pos-product-search', true);
-                          }
-                        }
-                      }}
-                      placeholder={total > 0 ? `${total}` : '0'}
-                      className="w-full text-right font-black text-xs rounded-lg py-1.5 px-2 border border-slate-300 bg-white focus:ring-1 focus:ring-blue-500 font-mono dark:bg-[#161925] dark:border-[#2D3349] dark:text-white"
-                    />
+                  placeholder={total > 0 ? `Full: Rs. ${total.toLocaleString()}` : '0 (Enter Amount)'}
+                  className="w-full text-right font-black text-sm rounded-lg py-1 px-2.5 border border-slate-300 bg-white focus:ring-1 focus:ring-blue-500 font-mono dark:bg-[#161925] dark:border-[#2D3349] dark:text-white"
+                />
+                {amountPaid !== '' && Number(amountPaid) > total && (
+                  <div className="mt-1 flex items-center justify-between bg-emerald-50 border border-emerald-200 text-emerald-800 px-2.5 py-1 rounded text-[11px] font-bold dark:bg-emerald-950/40 dark:border-emerald-800 dark:text-emerald-300">
+                    <span>Change Return:</span>
+                    <span className="font-mono text-xs text-emerald-700 dark:text-emerald-400">
+                      Rs. {(Number(amountPaid) - total).toLocaleString()}
+                    </span>
                   </div>
-
-                  {paymentMethod === 'CASH' && amountPaid !== '' && Number(amountPaid) > total && (
-                    <div className="col-span-12 flex items-center justify-between bg-emerald-50 border border-emerald-200 text-emerald-800 px-2 py-0.5 rounded text-[11px] font-bold dark:bg-emerald-950/40 dark:border-emerald-800 dark:text-emerald-300">
-                      <span>Change Return:</span>
-                      <span className="font-mono text-xs text-emerald-700 dark:text-emerald-400">
-                        Rs. {(Number(amountPaid) - total).toLocaleString()}
-                      </span>
-                    </div>
-                  )}
-                  {amountPaid !== '' && Number(amountPaid) < total && (
-                    <div className="col-span-12 flex items-center justify-between bg-amber-50 border border-amber-200 text-amber-800 px-2 py-0.5 rounded text-[11px] font-bold dark:bg-amber-950/40 dark:border-amber-800 dark:text-amber-300">
-                      <span>Remaining Due:</span>
-                      <span className="font-mono text-xs text-amber-700 dark:text-amber-400">
-                        Rs. {(total - Number(amountPaid)).toLocaleString()}
-                      </span>
-                    </div>
-                  )}
-                </>
-              )}
-            </div>
+                )}
+                {amountPaid !== '' && Number(amountPaid) < total && (
+                  <div className="mt-1 flex items-center justify-between bg-amber-50 border border-amber-200 text-amber-800 px-2.5 py-1 rounded text-[11px] font-bold dark:bg-amber-950/40 dark:border-amber-800 dark:text-amber-300">
+                    <span>Remaining Due:</span>
+                    <span className="font-mono text-xs text-amber-700 dark:text-amber-400">
+                      Rs. {(total - Number(amountPaid)).toLocaleString()}
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Bank Account Dropdown for BANK method */}
             {paymentMethod === 'BANK' && (
-              <div className="flex items-center gap-2">
-                <span className="text-[10px] font-bold text-slate-600 shrink-0 dark:text-slate-400">Bank *</span>
+              <div>
+                <label className="text-[11px] font-bold text-slate-700 block mb-0.5 dark:text-slate-300">
+                  Select Bank Account <span className="text-red-500">*</span>
+                </label>
                 <select
                   id="pos-bank-select"
                   value={selectedBankAccountId}
                   onChange={(e) => setSelectedBankAccountId(e.target.value)}
-                  className="w-full text-xs font-bold rounded-lg py-1 px-2 border border-slate-300 bg-white focus:ring-1 focus:ring-blue-500 cursor-pointer dark:bg-[#161925] dark:border-[#2D3349] dark:text-white"
+                  className="w-full text-xs font-bold rounded-lg py-1.5 px-2 border border-slate-300 bg-white focus:ring-1 focus:ring-blue-500 cursor-pointer dark:bg-[#161925] dark:border-[#2D3349] dark:text-white"
                   required
                 >
                   <option value="">-- Select Bank Account --</option>
@@ -1724,262 +1664,212 @@ return (
               </div>
             )}
 
-            {/* 1-Line Slim Target Supplier Picker Card for DIRECT_TO_SUPPLIER method */}
-            {paymentMethod === 'DIRECT_TO_SUPPLIER' && (() => {
-              const chosenSupplier = suppliers.find((s: any) => s.id === selectedSupplierId);
-              return (
-                <button
-                  id="pos-supplier-picker-btn"
-                  type="button"
-                  onClick={() => setIsSupplierPickerOpen(true)}
-                  className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-indigo-300 bg-indigo-50/80 hover:bg-indigo-100/70 text-left transition cursor-pointer dark:bg-indigo-950/30 dark:border-indigo-700/60 dark:hover:bg-indigo-950/50"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="text-[10px] font-bold text-indigo-800 dark:text-indigo-300 leading-tight">
-                      Supplier{chosenSupplier ? ` • Payable: Rs. ${Number(chosenSupplier.outstanding_payable || 0).toLocaleString()}` : ' *'}
-                    </div>
-                    <div className={`text-xs font-bold truncate ${chosenSupplier ? 'text-slate-900 dark:text-white' : 'text-indigo-500 dark:text-indigo-400'}`}>
-                      {chosenSupplier
-                        ? `${chosenSupplier.name}${chosenSupplier.city ? ` (${chosenSupplier.city})` : ''}`
-                        : 'Choose Target Supplier...'}
-                    </div>
+            {/* Split Payment Dedicated Section */}
+            {paymentMethod === 'SPLIT' && (
+              <div className="p-2.5 bg-blue-50/80 border border-blue-200 rounded-lg flex flex-col gap-2 dark:bg-[#0c1824] dark:border-sky-500/40 dark:shadow-[0_0_14px_rgba(56,189,248,0.15)]">
+                <div className="flex justify-between items-center text-[11px] font-bold text-blue-900 border-b border-blue-200/60 pb-1 dark:text-sky-300 dark:border-sky-500/20">
+                  <span>🔀 Split Payment Allocation</span>
+                  <div className="flex gap-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const half = Math.round((total / 2) * 100) / 100;
+                        setSplitCashAmount(half);
+                        setSplitBankAmount(Math.round((total - half) * 100) / 100);
+                      }}
+                      className="text-[9px] bg-white border border-blue-300 text-blue-700 px-1.5 py-0.5 rounded font-semibold hover:bg-blue-100 transition cursor-pointer dark:bg-[#161925] dark:border-sky-500/50 dark:text-sky-300 dark:hover:bg-[#1e2337]"
+                    >
+                      50 / 50
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSplitCashAmount(total);
+                        setSplitBankAmount(0);
+                      }}
+                      className="text-[9px] bg-white border border-blue-300 text-blue-700 px-1.5 py-0.5 rounded font-semibold hover:bg-blue-100 transition cursor-pointer dark:bg-[#161925] dark:border-sky-500/50 dark:text-sky-300 dark:hover:bg-[#1e2337]"
+                    >
+                      All Cash
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSplitCashAmount(0);
+                        setSplitBankAmount(total);
+                      }}
+                      className="text-[9px] bg-white border border-blue-300 text-blue-700 px-1.5 py-0.5 rounded font-semibold hover:bg-blue-100 transition cursor-pointer dark:bg-[#161925] dark:border-sky-500/50 dark:text-sky-300 dark:hover:bg-[#1e2337]"
+                    >
+                      All Bank
+                    </button>
                   </div>
-                  <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded bg-white text-indigo-700 border border-indigo-200 dark:bg-[#161925] dark:border-indigo-700 dark:text-indigo-200 shrink-0">
-                    <Search className="w-3 h-3" />
-                    {chosenSupplier ? 'Change' : 'Select'}
-                  </span>
-                </button>
-              );
-            })()}
-
-          {/* Split Payment Dedicated Section */}
-          {paymentMethod === 'SPLIT' && (
-            <div className="p-2.5 bg-blue-50/80 border border-blue-200 rounded-lg flex flex-col gap-2 dark:bg-[#0c1824] dark:border-sky-500/40 dark:shadow-[0_0_14px_rgba(56,189,248,0.15)]">
-              <div className="flex justify-between items-center text-[11px] font-bold text-blue-900 border-b border-blue-200/60 pb-1 dark:text-sky-300 dark:border-sky-500/20">
-                <span>🔀 Split Payment Allocation</span>
-                <div className="flex gap-1">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const half = Math.round((total / 2) * 100) / 100;
-                      setSplitCashAmount(half);
-                      setSplitBankAmount(Math.round((total - half) * 100) / 100);
-                    }}
-                    className="text-[9px] bg-white border border-blue-300 text-blue-700 px-1.5 py-0.5 rounded font-semibold hover:bg-blue-100 transition cursor-pointer dark:bg-[#161925] dark:border-sky-500/50 dark:text-sky-300 dark:hover:bg-[#1e2337]"
-                  >
-                    50 / 50
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSplitCashAmount(total);
-                      setSplitBankAmount(0);
-                    }}
-                    className="text-[9px] bg-white border border-blue-300 text-blue-700 px-1.5 py-0.5 rounded font-semibold hover:bg-blue-100 transition cursor-pointer dark:bg-[#161925] dark:border-sky-500/50 dark:text-sky-300 dark:hover:bg-[#1e2337]"
-                  >
-                    All Cash
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSplitCashAmount(0);
-                      setSplitBankAmount(total);
-                    }}
-                    className="text-[9px] bg-white border border-blue-300 text-blue-700 px-1.5 py-0.5 rounded font-semibold hover:bg-blue-100 transition cursor-pointer dark:bg-[#161925] dark:border-sky-500/50 dark:text-sky-300 dark:hover:bg-[#1e2337]"
-                  >
-                    All Bank
-                  </button>
-                </div>
-              </div>
-
-              {/* Cash & Bank Portions in a Single Row */}
-              <div className="grid grid-cols-2 gap-2">
-                {/* Cash Portion */}
-                <div>
-                  <div className="flex justify-between items-center mb-0.5">
-                    <label className="text-[10px] font-bold text-slate-700 truncate dark:text-slate-300" title="Cash Portion (Rs.)">
-                      💵 Cash Portion (Rs.)
-                    </label>
-                    {splitBankAmount !== '' && Number(splitBankAmount) < total && (
-                      <button
-                        type="button"
-                        onClick={() => setSplitCashAmount(Math.max(0, total - Number(splitBankAmount)))}
-                        className="text-[9px] text-blue-600 hover:underline font-semibold dark:text-sky-400"
-                        title={`Fill Remaining (Rs. ${Math.max(0, total - Number(splitBankAmount)).toLocaleString()})`}
-                      >
-                        Fill Rem.
-                      </button>
-                    )}
-                  </div>
-                  <input
-                    id="pos-split-cash-amount"
-                    type="number"
-                    min={0}
-                    value={splitCashAmount === '' ? '' : splitCashAmount}
-                    onFocus={(e) => e.target.select()}
-                    onChange={(e) => setSplitCashAmount(e.target.value === '' ? '' : Math.max(0, parseFloat(e.target.value) || 0))}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        focusField('pos-split-bank-amount', true);
-                      }
-                    }}
-                    placeholder="0"
-                    className="w-full text-right font-black text-xs rounded-lg py-1 px-2 border border-slate-300 bg-white focus:ring-1 focus:ring-blue-500 font-mono dark:bg-[#121520] dark:border-[#2D3349] dark:text-white dark:focus:border-sky-400"
-                  />
                 </div>
 
-                {/* Bank Portion */}
-                <div>
-                  <div className="flex justify-between items-center mb-0.5">
-                    <label className="text-[10px] font-bold text-slate-700 truncate dark:text-slate-300" title="Bank Transfer Portion (Rs.)">
-                      🏦 Bank Portion (Rs.)
-                    </label>
-                    {splitCashAmount !== '' && Number(splitCashAmount) < total && (
-                      <button
-                        type="button"
-                        onClick={() => setSplitBankAmount(Math.max(0, total - Number(splitCashAmount)))}
-                        className="text-[9px] text-blue-600 hover:underline font-semibold dark:text-sky-400"
-                        title={`Fill Remaining (Rs. ${Math.max(0, total - Number(splitCashAmount)).toLocaleString()})`}
-                      >
-                        Fill Rem.
-                      </button>
-                    )}
-                  </div>
-                  <input
-                    id="pos-split-bank-amount"
-                    type="number"
-                    min={0}
-                    value={splitBankAmount === '' ? '' : splitBankAmount}
-                    onFocus={(e) => e.target.select()}
-                    onChange={(e) => setSplitBankAmount(e.target.value === '' ? '' : Math.max(0, parseFloat(e.target.value) || 0))}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        if (!selectedBankAccountId) {
-                          focusField('pos-split-bank-select');
-                        } else {
-                          handleCompleteSale();
+                {/* Cash & Bank Portions in a Single Row */}
+                <div className="grid grid-cols-2 gap-2">
+                  {/* Cash Portion */}
+                  <div>
+                    <div className="flex justify-between items-center mb-0.5">
+                      <label className="text-[10px] font-bold text-slate-700 truncate dark:text-slate-300" title="Cash Portion (Rs.)">
+                        💵 Cash Portion (Rs.)
+                      </label>
+                      {splitBankAmount !== '' && Number(splitBankAmount) < total && (
+                        <button
+                          type="button"
+                          onClick={() => setSplitCashAmount(Math.max(0, total - Number(splitBankAmount)))}
+                          className="text-[9px] text-blue-600 hover:underline font-semibold dark:text-sky-400"
+                          title={`Fill Remaining (Rs. ${Math.max(0, total - Number(splitBankAmount)).toLocaleString()})`}
+                        >
+                          Fill Rem.
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      id="pos-split-cash-amount"
+                      type="number"
+                      min={0}
+                      value={splitCashAmount === '' ? '' : splitCashAmount}
+                      onFocus={(e) => e.target.select()}
+                      onChange={(e) => setSplitCashAmount(e.target.value === '' ? '' : Math.max(0, parseFloat(e.target.value) || 0))}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          focusField('pos-split-bank-amount', true);
                         }
+                      }}
+                      placeholder="0"
+                      className="w-full text-right font-black text-xs rounded-lg py-1 px-2 border border-slate-300 bg-white focus:ring-1 focus:ring-blue-500 font-mono dark:bg-[#121520] dark:border-[#2D3349] dark:text-white dark:focus:border-sky-400"
+                    />
+                  </div>
+
+                  {/* Bank Portion */}
+                  <div>
+                    <div className="flex justify-between items-center mb-0.5">
+                      <label className="text-[10px] font-bold text-slate-700 truncate dark:text-slate-300" title="Bank Transfer Portion (Rs.)">
+                        🏦 Bank Portion (Rs.)
+                      </label>
+                      {splitCashAmount !== '' && Number(splitCashAmount) < total && (
+                        <button
+                          type="button"
+                          onClick={() => setSplitBankAmount(Math.max(0, total - Number(splitCashAmount)))}
+                          className="text-[9px] text-blue-600 hover:underline font-semibold dark:text-sky-400"
+                          title={`Fill Remaining (Rs. ${Math.max(0, total - Number(splitCashAmount)).toLocaleString()})`}
+                        >
+                          Fill Rem.
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      id="pos-split-bank-amount"
+                      type="number"
+                      min={0}
+                      value={splitBankAmount === '' ? '' : splitBankAmount}
+                      onFocus={(e) => e.target.select()}
+                      onChange={(e) => setSplitBankAmount(e.target.value === '' ? '' : Math.max(0, parseFloat(e.target.value) || 0))}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          if (!selectedBankAccountId) {
+                            focusField('pos-split-bank-select');
+                          } else {
+                            handleCompleteSale();
+                          }
+                        }
+                      }}
+                      placeholder="0"
+                      className="w-full text-right font-black text-xs rounded-lg py-1 px-2 border border-slate-300 bg-white focus:ring-1 focus:ring-blue-500 font-mono dark:bg-[#121520] dark:border-[#2D3349] dark:text-white dark:focus:border-sky-400"
+                    />
+                  </div>
+                </div>
+
+                {/* Bank Selector for the transfer portion */}
+                <div>
+                  <label className="text-[10px] font-bold text-slate-700 block mb-0.5 dark:text-slate-300">
+                    Select Destination Bank Account <span className="text-red-500">*</span>
+                  </label>
+                  <select
+                    id="pos-split-bank-select"
+                    value={selectedBankAccountId}
+                    onChange={(e) => setSelectedBankAccountId(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleCompleteSale();
                       }
                     }}
-                    placeholder="0"
-                    className="w-full text-right font-black text-xs rounded-lg py-1 px-2 border border-slate-300 bg-white focus:ring-1 focus:ring-blue-500 font-mono dark:bg-[#121520] dark:border-[#2D3349] dark:text-white dark:focus:border-sky-400"
-                  />
+                    className="w-full text-xs font-bold rounded-lg py-1 px-2 border border-slate-300 bg-white focus:ring-1 focus:ring-blue-500 cursor-pointer dark:bg-[#121520] dark:border-[#2D3349] dark:text-white"
+                    required
+                  >
+                    <option value="">-- Select Bank Account --</option>
+                    {bankAccounts.map((acc: any) => (
+                      <option key={acc.id} value={acc.id}>
+                        {acc.bank_name} — {acc.account_title || acc.name}
+                      </option>
+                    ))}
+                  </select>
                 </div>
-              </div>
 
-              {/* Bank Selector for the transfer portion */}
-              <div>
-                <label className="text-[10px] font-bold text-slate-700 block mb-0.5 dark:text-slate-300">
-                  Select Destination Bank Account <span className="text-red-500">*</span>
-                </label>
-                <select
-                  id="pos-split-bank-select"
-                  value={selectedBankAccountId}
-                  onChange={(e) => setSelectedBankAccountId(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      handleCompleteSale();
-                    }
-                  }}
-                  className="w-full text-xs font-bold rounded-lg py-1 px-2 border border-slate-300 bg-white focus:ring-1 focus:ring-blue-500 cursor-pointer dark:bg-[#121520] dark:border-[#2D3349] dark:text-white"
-                  required
+                {/* Split Summary Footer */}
+                <div className="flex justify-between items-center pt-1 border-t border-blue-200 text-xs dark:border-sky-500/20">
+                  <span className="font-semibold text-slate-600 dark:text-slate-400">Total Tendered:</span>
+                  <span className="font-bold font-mono text-slate-900 dark:text-sky-300">
+                    Rs. {(effectiveSplitCash + effectiveSplitBank).toLocaleString()}
+                  </span>
+                </div>
+
+                {(effectiveSplitCash + effectiveSplitBank) > total && (
+                  <div className="flex items-center justify-between bg-emerald-100/90 text-emerald-900 px-2 py-0.5 rounded text-[10px] font-bold dark:bg-emerald-950/40 dark:border dark:border-emerald-800 dark:text-emerald-300">
+                    <span>Change Return (from Cash):</span>
+                    <span className="font-mono text-xs">
+                      Rs. {((effectiveSplitCash + effectiveSplitBank) - total).toLocaleString()}
+                    </span>
+                  </div>
+                )}
+
+                {(effectiveSplitCash + effectiveSplitBank) < total && (
+                  <div className="flex items-center justify-between bg-amber-100/90 text-amber-900 px-2 py-0.5 rounded text-[10px] font-bold dark:bg-amber-950/40 dark:border dark:border-amber-800 dark:text-amber-300">
+                    <span>Remaining Due:</span>
+                    <span className="font-mono text-xs">
+                      Rs. {(total - (effectiveSplitCash + effectiveSplitBank)).toLocaleString()}
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Slip Type Options */}
+            <div className="p-1.5 bg-slate-100/80 border border-slate-200 rounded-lg dark:bg-[#0c101c] dark:border-[#23283B]">
+              <div className="grid grid-cols-2 gap-1">
+                <button
+                  type="button"
+                  onClick={() => setSlipMode('SINGLE')}
+                  className={`py-1 px-2 rounded text-[11px] font-bold transition-all border flex items-center justify-center gap-1 cursor-pointer ${slipMode === 'SINGLE'
+                    ? 'bg-gradient-to-r from-amber-400 via-amber-500 to-amber-600 text-slate-950 font-bold border-amber-500 shadow-sm'
+                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50 dark:bg-[#161925] dark:text-slate-300 dark:border-[#2D3349] dark:hover:bg-[#1e2337]'
+                    }`}
                 >
-                  <option value="">-- Select Bank Account --</option>
-                  {bankAccounts.map((acc: any) => (
-                    <option key={acc.id} value={acc.id}>
-                      {acc.bank_name} — {acc.account_title || acc.name}
-                    </option>
-                  ))}
-                </select>
+                  <FileText className="w-3 h-3" />
+                  <span>Single (1 Slip)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSlipMode('DUPLICATE')}
+                  className={`py-1 px-2 rounded text-[11px] font-bold transition-all border flex items-center justify-center gap-1 cursor-pointer ${slipMode === 'DUPLICATE'
+                    ? 'bg-gradient-to-r from-amber-400 via-amber-500 to-amber-600 text-slate-950 font-bold border-amber-500 shadow-sm'
+                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50 dark:bg-[#161925] dark:text-slate-300 dark:border-[#2D3349] dark:hover:bg-[#1e2337]'
+                    }`}
+                >
+                  <Copy className="w-3 h-3" />
+                  <span>Duplicate (2 Slips)</span>
+                </button>
               </div>
-
-              {/* Split Summary Footer */}
-              <div className="flex justify-between items-center pt-1 border-t border-blue-200 text-xs dark:border-sky-500/20">
-                <span className="font-semibold text-slate-600 dark:text-slate-400">Total Tendered:</span>
-                <span className="font-bold font-mono text-slate-900 dark:text-sky-300">
-                  Rs. {(effectiveSplitCash + effectiveSplitBank).toLocaleString()}
-                </span>
-              </div>
-
-              {(effectiveSplitCash + effectiveSplitBank) > total && (
-                <div className="flex items-center justify-between bg-emerald-100/90 text-emerald-900 px-2 py-0.5 rounded text-[10px] font-bold dark:bg-emerald-950/40 dark:border dark:border-emerald-800 dark:text-emerald-300">
-                  <span>Change Return (from Cash):</span>
-                  <span className="font-mono text-xs">
-                    Rs. {((effectiveSplitCash + effectiveSplitBank) - total).toLocaleString()}
-                  </span>
-                </div>
-              )}
-
-              {(effectiveSplitCash + effectiveSplitBank) < total && (
-                <div className="flex items-center justify-between bg-amber-100/90 text-amber-900 px-2 py-0.5 rounded text-[10px] font-bold dark:bg-amber-950/40 dark:border dark:border-amber-800 dark:text-amber-300">
-                  <span>Remaining Due:</span>
-                  <span className="font-mono text-xs">
-                    Rs. {(total - (effectiveSplitCash + effectiveSplitBank)).toLocaleString()}
-                  </span>
-                </div>
-              )}
-            </div>
-          )}
-          </div>
-
-          {/* Pinned Bottom Totals + Slip Mode + Primary Actions */}
-          <div className="px-3 pb-2.5 pt-1.5 border-t border-slate-200 bg-white shrink-0 flex flex-col gap-1.5 dark:bg-[#0c101c] dark:border-[#1e2235]">
-            <div className="flex justify-between items-center">
-              <span className="text-xs text-slate-800 font-bold dark:text-white">
-                {appliedCredit > 0 ? 'Net Payable' : 'Grand Total'}
-              </span>
-              <span className="text-base text-blue-600 font-black font-mono dark:text-sky-400">Rs. {total.toLocaleString()}</span>
             </div>
 
-            {/* Slip Type Options (Original / Duplicate / Both on 1 line) */}
-            <div className="grid grid-cols-3 gap-1">
-              <button
-                type="button"
-                onClick={() => setSlipMode('ORIGINAL')}
-                className={`py-1 px-1.5 rounded text-[11px] font-bold transition-all border flex items-center justify-center gap-1 cursor-pointer ${
-                  slipMode === 'ORIGINAL'
-                    ? 'bg-gradient-to-r from-amber-400 via-amber-500 to-amber-600 text-slate-950 font-bold border-amber-500 shadow-sm'
-                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50 dark:bg-[#161925] dark:text-slate-300 dark:border-[#2D3349] dark:hover:bg-[#1e2337]'
-                }`}
-              >
-                <FileText className="w-3 h-3 shrink-0" />
-                <span>Original</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setSlipMode('DUPLICATE')}
-                className={`py-1 px-1.5 rounded text-[11px] font-bold transition-all border flex items-center justify-center gap-1 cursor-pointer ${
-                  slipMode === 'DUPLICATE'
-                    ? 'bg-gradient-to-r from-amber-400 via-amber-500 to-amber-600 text-slate-950 font-bold border-amber-500 shadow-sm'
-                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50 dark:bg-[#161925] dark:text-slate-300 dark:border-[#2D3349] dark:hover:bg-[#1e2337]'
-                }`}
-              >
-                <Copy className="w-3 h-3 shrink-0" />
-                <span>Duplicate</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setSlipMode('BOTH')}
-                className={`py-1 px-1.5 rounded text-[11px] font-bold transition-all border flex items-center justify-center gap-1 cursor-pointer ${
-                  slipMode === 'BOTH'
-                    ? 'bg-gradient-to-r from-amber-400 via-amber-500 to-amber-600 text-slate-950 font-bold border-amber-500 shadow-sm'
-                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50 dark:bg-[#161925] dark:text-slate-300 dark:border-[#2D3349] dark:hover:bg-[#1e2337]'
-                }`}
-              >
-                <Copy className="w-3 h-3 shrink-0" />
-                <span>Both</span>
-              </button>
-            </div>
-
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-3 gap-2 mt-1">
               <button
                 type="button"
                 onClick={handleHoldBill}
                 disabled={cart.length === 0 || createHeldOrderMutation.isPending}
-                className="col-span-1 py-2 bg-amber-100 hover:bg-amber-200 text-amber-950 font-bold rounded-xl text-xs transition border border-amber-300 flex items-center justify-center gap-1.5 disabled:opacity-40 cursor-pointer shadow-2xs dark:bg-amber-950/40 dark:hover:bg-amber-900/60 dark:text-amber-300 dark:border-amber-800/60"
+                className="col-span-1 py-2.5 bg-amber-100 hover:bg-amber-200 text-amber-950 font-bold rounded-xl text-xs transition border border-amber-300 flex items-center justify-center gap-1.5 disabled:opacity-40 cursor-pointer shadow-2xs dark:bg-amber-950/40 dark:hover:bg-amber-900/60 dark:text-amber-300 dark:border-amber-800/60"
                 title="Hold current cart and clear screen for next customer (Alt + H / F8)"
               >
                 <PauseCircle className="w-3.5 h-3.5 text-amber-800 dark:text-amber-400" />
@@ -1989,72 +1879,68 @@ return (
               <button
                 type="button"
                 onClick={handleCompleteSale}
-                disabled={!isCartValid || checkoutMutation.isPending}
-                className="col-span-2 py-2 bg-gradient-to-r from-amber-400 via-amber-500 to-amber-600 hover:from-amber-500 hover:to-amber-700 disabled:opacity-40 disabled:cursor-not-allowed text-slate-950 font-bold rounded-xl text-sm transition-all shadow-md shadow-amber-500/20 active:scale-[0.98] flex justify-center items-center gap-2 cursor-pointer dark:from-amber-500 dark:to-amber-600 dark:text-slate-950"
-                title="Complete Sale & Print Thermal Receipt (Ctrl + Enter / F9)"
+                disabled={!isCartValid || !isSupplierValid || checkoutMutation.isPending}
+                className="col-span-2 py-2.5 bg-gradient-to-r from-amber-400 via-amber-500 to-amber-600 hover:from-amber-500 hover:to-amber-700 disabled:opacity-40 disabled:cursor-not-allowed text-slate-950 font-bold rounded-xl text-sm transition-all shadow-md shadow-amber-500/20 active:scale-[0.98] flex justify-center items-center gap-2 cursor-pointer dark:from-amber-500 dark:to-amber-600 dark:text-slate-950"
+                title={!isSupplierValid ? "Please select a supplier for Direct to Supplier payment" : "Complete Sale & Print Thermal Receipt (Ctrl + Enter / F9)"}
               >
                 {checkoutMutation.isPending ? 'Processing POS Sale...' : 'Complete POS Sale'}
               </button>
             </div>
           </div>
         </div>
-      </div>
 
-      {/* Quick Add Customer Modal */}
-      <AddCustomerModal
-        isOpen={isAddCustomerOpen}
-        onClose={() => setIsAddCustomerOpen(false)}
-        onCustomerCreated={(newCustomer) => {
-          queryClient.invalidateQueries({ queryKey: ['customersSelect'] });
-          setSelectedCustomerId(newCustomer.id);
-        }}
-      />
+        {/* Quick Add Customer Modal */}
+        <AddCustomerModal
+          isOpen={isAddCustomerOpen}
+          onClose={() => setIsAddCustomerOpen(false)}
+          onCustomerCreated={(newCustomer) => {
+            queryClient.invalidateQueries({ queryKey: ['customersSelect'] });
+            setSelectedCustomerId(newCustomer.id);
+          }}
+        />
 
-      {/* Shift Audit Reconciliation Modal */}
-      <ShiftAuditModal
-        isOpen={isShiftAuditOpen}
-        onClose={() => setIsShiftAuditOpen(false)}
-      />
+        {/* Shift Audit Reconciliation Modal */}
+        <ShiftAuditModal
+          isOpen={isShiftAuditOpen}
+          onClose={() => setIsShiftAuditOpen(false)}
+        />
 
-      {/* Held Orders Review & Resume Modal */}
-      <HeldOrdersModal
-        isOpen={isHeldOrdersOpen}
-        onClose={() => setIsHeldOrdersOpen(false)}
-        heldOrders={heldOrders}
-        isLoading={isLoadingHeldOrders}
-        onResume={handleResumeHeldOrder}
-        onDelete={(orderId) => deleteHeldOrderMutation.mutate(orderId)}
-        isDeleting={deleteHeldOrderMutation.isPending}
-      />
+        {/* Held Orders Review & Resume Modal */}
+        <HeldOrdersModal
+          isOpen={isHeldOrdersOpen}
+          onClose={() => {
+            setPendingResumeOrder(null);
+            setIsHeldOrdersOpen(false);
+          }}
+          heldOrders={heldOrders}
+          isLoading={isLoadingHeldOrders}
+          onResume={handleResumeHeldOrder}
+          onDelete={(orderId) => deleteHeldOrderMutation.mutate(orderId)}
+          isDeleting={deleteHeldOrderMutation.isPending}
+        />
 
-      {/* Hold Confirmation Modal */}
-      <HoldConfirmModal
-        isOpen={isHoldConfirmOpen}
-        onClose={() => setIsHoldConfirmOpen(false)}
-        onConfirm={(refNote) => createHeldOrderMutation.mutate(refNote)}
-        customerName={selectedCustomerId ? (customers.find(c => c.id === selectedCustomerId)?.name || 'Walk-In Customer') : 'Walk-In Customer'}
-        itemsCount={cart.length}
-        totalAmount={total}
-        isPending={createHeldOrderMutation.isPending}
-      />
+        {/* Confirmation Dialog Before Replacing Non-Empty Cart */}
+        <ReplaceCartConfirmModal
+          isOpen={Boolean(pendingResumeOrder)}
+          heldBillLabel={pendingResumeOrder?.reference_note || pendingResumeOrder?.customer_name || undefined}
+          onCancel={() => setPendingResumeOrder(null)}
+          onConfirm={() => {
+            if (pendingResumeOrder) {
+              applyResumedHeldOrder(pendingResumeOrder);
+            }
+          }}
+        />
 
-      {/* Searchable Target Supplier Picker Modal (Direct to Supplier) */}
-      <SupplierPickerModal
-        isOpen={isSupplierPickerOpen}
-        onClose={() => setIsSupplierPickerOpen(false)}
-        suppliers={suppliers}
-        selectedSupplierId={selectedSupplierId}
-        onSelect={(supplier) => setSelectedSupplierId(supplier.id)}
-      />
-
-      {/* Multiple Size Selection Modal */}
-      <MultipleSizeModal
-        isOpen={isMultipleSizeOpen}
-        onClose={() => setIsMultipleSizeOpen(false)}
-        products={sortedProducts}
-        mode="POS"
-        onConfirm={handleMultipleSizeConfirm}
-      />
+        {/* Hold Confirmation Modal */}
+        <HoldConfirmModal
+          isOpen={isHoldConfirmOpen}
+          onClose={() => setIsHoldConfirmOpen(false)}
+          onConfirm={(refNote) => createHeldOrderMutation.mutate(refNote)}
+          customerName={selectedCustomerId ? (customers.find(c => c.id === selectedCustomerId)?.name || 'Walk-In Customer') : 'Walk-In Customer'}
+          itemsCount={cart.length}
+          totalAmount={total}
+          isPending={createHeldOrderMutation.isPending}
+        />
 
       </div>
     </>

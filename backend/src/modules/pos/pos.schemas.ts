@@ -4,6 +4,8 @@ export const checkoutItemSchema = z.object({
   product_id: z.string().uuid(),
   quantity: z.number().refine((val) => val !== 0, { message: 'Quantity cannot be zero' }),
   selected_unit: z.string().optional().default('KG'),
+  size: z.string().optional(),
+  size_variant: z.string().optional(),
   unit_price: z.number().nonnegative().optional(),
   price: z.number().nonnegative().optional(),
 }).transform((data) => {

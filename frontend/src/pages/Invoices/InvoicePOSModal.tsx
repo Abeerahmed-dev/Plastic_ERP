@@ -40,6 +40,7 @@ import { DateInput } from '../../components/DateInput';
 import { HeldInvoicesModal } from './HeldInvoicesModal';
 import { SupplierPickerModal } from '../../components/Modals/SupplierPickerModal';
 import { MultipleSizeModal, MultipleSizeSelectedItem } from '../../components/Modals/MultipleSizeModal';
+import { ReplaceCartConfirmModal } from '../../components/Modals/ReplaceCartConfirmModal';
 import { toast, handleApiError } from '../../utils/toast';
 import {
   compareProducts,
@@ -77,16 +78,19 @@ interface InvoicePOSModalProps {
   onClose: () => void;
   onSuccess: (createdInvoice?: any, printCopyMode?: 'ORIGINAL' | 'DUPLICATE' | 'BOTH') => void;
   initialHeldData?: POSHeldOrder | null;
+  onHeldDataConsumed?: () => void;
   onSwitchToClassic?: () => void;
 }
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
+const deepClone = <T,>(value: T): T => JSON.parse(JSON.stringify(value));
 
 export const InvoicePOSModal = ({
   isOpen,
   onClose,
   onSuccess,
   initialHeldData,
+  onHeldDataConsumed,
   onSwitchToClassic,
 }: InvoicePOSModalProps) => {
   const qc = useQueryClient();
@@ -124,6 +128,10 @@ export const InvoicePOSModal = ({
   const [printCopyMode, setPrintCopyMode] = useState<'ORIGINAL' | 'DUPLICATE' | 'BOTH'>('ORIGINAL');
   const [isHolding, setIsHolding] = useState(false);
   const [isHeldModalOpen, setIsHeldModalOpen] = useState(false);
+  const [pendingResumeOrder, setPendingResumeOrder] = useState<POSHeldOrder | null>(null);
+  const resumingOrderIdsRef = useRef<Set<string>>(new Set());
+  const wasOpenRef = useRef<boolean>(false);
+  const lastConsumedHeldIdRef = useRef<string | null>(null);
   const [isMultipleSizeOpen, setIsMultipleSizeOpen] = useState(false);
 
   const { data: customersResponse } = useQuery({
@@ -169,7 +177,13 @@ export const InvoicePOSModal = ({
 
   const deleteHeldOrderMutation = useMutation({
     mutationFn: (id: string) => posService.deleteHeldOrder(id),
-    onSuccess: () => {
+    onMutate: async (id: string) => {
+      qc.setQueryData<POSHeldOrder[]>(['posHeldOrders'], (old) =>
+        Array.isArray(old) ? old.filter((o) => o.id !== id) : old
+      );
+    },
+    onSettled: (_data, _err, id) => {
+      resumingOrderIdsRef.current.delete(id);
       qc.invalidateQueries({ queryKey: ['posHeldOrders'] });
     },
   });
@@ -589,8 +603,45 @@ export const InvoicePOSModal = ({
     setSplitRows((prev) => prev.filter((_, i) => i !== index));
   };
 
-  const resumeHeldInvoice = (order: POSHeldOrder) => {
-    const erpMeta = (order.items?.[0] as any)?._erp_meta || {};
+  const resetInvoiceFormState = () => {
+    setInvoiceMode('CREDIT');
+    setSelectedCustomerId('');
+    setWalkInName('');
+    setInvoiceDate(getLocalDateString());
+    setTransport('');
+    setNotes('');
+    setCart([]);
+    setProductQuery('');
+    setSizeQuery('');
+    setHighlightedProductIndex(0);
+    setDiscount(0);
+    setDeliveryCharge(0);
+    setSlipCharges(0);
+    setApplyAdvance(false);
+    setAdvanceAppliedAmount('0');
+    setPaymentAccountId('CASH_DRAWER');
+    setSelectedSupplierId('');
+    setIsSupplierPickerOpen(false);
+    setIsSplitPayment(false);
+    setSplitRows([
+      { payment_account_id: 'CASH_DRAWER', amount: '' },
+      { payment_account_id: '', amount: '' },
+    ]);
+    setPrintCopyMode('ORIGINAL');
+  };
+
+  const applyResumedHeldInvoice = (orderSnapshot: POSHeldOrder) => {
+    const order = deepClone(orderSnapshot);
+    if (!order?.id || resumingOrderIdsRef.current.has(order.id)) {
+      return;
+    }
+    resumingOrderIdsRef.current.add(order.id);
+
+    // 1. Completely reset all active state first so nothing bleeds from the previous bill
+    resetInvoiceFormState();
+
+    // 2. Load ONLY the deep-cloned items and metadata belonging to held invoice H
+    const erpMeta = deepClone((order.items?.[0] as any)?._erp_meta || {});
     const paymentMethodUpper = String(order.payment_method || '').toUpperCase();
     const inferredWalkIn = erpMeta.walk_in_customer_name ?? (order as any).walk_in_customer_name ?? '';
     const isCashOrder = erpMeta.invoiceMode
@@ -618,14 +669,14 @@ export const InvoicePOSModal = ({
     setApplyAdvance(false);
     setAdvanceAppliedAmount('0');
 
-    const restoredCart: WholesaleCartItem[] = (order.items || [])
+    const restoredCart: WholesaleCartItem[] = deepClone(order.items || [])
       .filter((it: any) => Boolean(it.product_id))
       .map((it: any) => {
         const matchedProd = products.find((p) => p.id === it.product_id);
         const rawFam = (it.selected_family_name || it.productName || it.name || '').trim();
         const group = groupedProducts[rawFam.toLowerCase()];
         const name = matchedProd?.name || group?.name || rawFam || 'Product';
-        const size = matchedProd?.size || it.size || 'Standard';
+        const size = matchedProd?.size || it.size_variant || it.size || 'Standard';
         const qty = Number(it.quantity) || 0;
         const rate = Number(it.unit_price) || 0;
         const lineTotal = Number(it.total_price ?? it.total) || round2(qty * rate);
@@ -653,9 +704,9 @@ export const InvoicePOSModal = ({
 
     const restoredSplits =
       Array.isArray(erpMeta.payment_splits) && erpMeta.payment_splits.length > 0
-        ? erpMeta.payment_splits
+        ? deepClone(erpMeta.payment_splits)
         : Array.isArray((order as any).payment_splits) && (order as any).payment_splits.length > 0
-          ? (order as any).payment_splits
+          ? deepClone((order as any).payment_splits)
           : null;
 
     if (restoredSplits) {
@@ -671,41 +722,47 @@ export const InvoicePOSModal = ({
     }
 
     deleteHeldOrderMutation.mutate(order.id);
+    setPendingResumeOrder(null);
     setIsHeldModalOpen(false);
     toast.info(`Held invoice for ${order.customer_name || restoredWalkIn || 'Customer'} resumed!`);
   };
 
-  useEffect(() => {
-    if (!isOpen) return;
-    refetchProducts();
-    if (initialHeldData) {
-      resumeHeldInvoice(initialHeldData);
-    } else {
-      setInvoiceMode('CREDIT');
-      setSelectedCustomerId('');
-      setWalkInName('');
-      setInvoiceDate(getLocalDateString());
-      setTransport('');
-      setNotes('');
-      setCart([]);
-      setProductQuery('');
-      setSizeQuery('');
-      setDiscount(0);
-      setDeliveryCharge(0);
-      setSlipCharges(0);
-      setApplyAdvance(false);
-      setAdvanceAppliedAmount('0');
-      setPaymentAccountId('CASH_DRAWER');
-      setSelectedSupplierId('');
-      setIsSupplierPickerOpen(false);
-      setIsSplitPayment(false);
-      setSplitRows([
-        { payment_account_id: 'CASH_DRAWER', amount: '' },
-        { payment_account_id: '', amount: '' },
-      ]);
-      setPrintCopyMode('ORIGINAL');
+  const resumeHeldInvoice = (order: POSHeldOrder) => {
+    const exactOrder = erpHeldOrders.find((o) => o.id === order.id) || order;
+    if (!exactOrder?.id || resumingOrderIdsRef.current.has(exactOrder.id)) return;
+    const isolatedOrder = deepClone(exactOrder);
+
+    if (cart.length > 0) {
+      setPendingResumeOrder(isolatedOrder);
+      return;
     }
-    focusField('pos-invoice-customer-combobox');
+
+    applyResumedHeldInvoice(isolatedOrder);
+  };
+
+  useEffect(() => {
+    if (!isOpen) {
+      wasOpenRef.current = false;
+      lastConsumedHeldIdRef.current = null;
+      return;
+    }
+
+    const freshlyOpened = !wasOpenRef.current;
+    wasOpenRef.current = true;
+
+    if (freshlyOpened) {
+      refetchProducts();
+    }
+
+    if (initialHeldData && initialHeldData.id !== lastConsumedHeldIdRef.current) {
+      lastConsumedHeldIdRef.current = initialHeldData.id;
+      applyResumedHeldInvoice(deepClone(initialHeldData));
+      onHeldDataConsumed?.();
+      focusField('pos-invoice-customer-combobox');
+    } else if (freshlyOpened && !initialHeldData) {
+      resetInvoiceFormState();
+      focusField('pos-invoice-customer-combobox');
+    }
   }, [isOpen, initialHeldData]);
 
   const buildOfflinePrintableInvoice = (cleanData: any, offlineId: string, localBillNo: string) => {
@@ -898,7 +955,7 @@ export const InvoicePOSModal = ({
         printCopyMode,
       };
 
-      const heldItems = cart.map((i, idx) => ({
+      const heldItems = deepClone(cart).map((i, idx) => ({
         product_id: i.product_id,
         selected_family_name: i.name,
         selected_variant_id: i.product_id,
@@ -910,7 +967,8 @@ export const InvoicePOSModal = ({
           Number(i.total) || round2(Number(i.quantity || 0) * Number(i.unit_price || 0)),
         productName: formatProductTitle(i.name, i.size),
         size: i.size,
-        ...(idx === 0 ? { _erp_meta: erpMeta } : {}),
+        size_variant: i.size,
+        ...(idx === 0 ? { _erp_meta: deepClone(erpMeta) } : {}),
       }));
 
       const resolvedBankAccountId =
@@ -1119,7 +1177,7 @@ export const InvoicePOSModal = ({
   useEffect(() => {
     if (!isOpen) return;
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
-      if (isSupplierPickerOpen || isHeldModalOpen) return;
+      if (isSupplierPickerOpen || isHeldModalOpen || Boolean(pendingResumeOrder)) return;
 
       // Save & Print Invoice: Ctrl+Enter or F9
       if ((e.ctrlKey && e.key === 'Enter' && !e.shiftKey) || e.key === 'F9') {
@@ -2131,12 +2189,27 @@ export const InvoicePOSModal = ({
       {/* Held Invoices Modal */}
       <HeldInvoicesModal
         isOpen={isHeldModalOpen}
-        onClose={() => setIsHeldModalOpen(false)}
+        onClose={() => {
+          setPendingResumeOrder(null);
+          setIsHeldModalOpen(false);
+        }}
         heldOrders={erpHeldOrders}
         isLoading={isLoadingHeldOrders}
         onResume={resumeHeldInvoice}
         onDelete={(id) => deleteHeldOrderMutation.mutate(id)}
         isDeleting={deleteHeldOrderMutation.isPending}
+      />
+
+      {/* Confirmation Dialog Before Replacing Non-Empty Cart */}
+      <ReplaceCartConfirmModal
+        isOpen={Boolean(pendingResumeOrder)}
+        heldBillLabel={pendingResumeOrder?.reference_note || pendingResumeOrder?.customer_name || undefined}
+        onCancel={() => setPendingResumeOrder(null)}
+        onConfirm={() => {
+          if (pendingResumeOrder) {
+            applyResumedHeldInvoice(pendingResumeOrder);
+          }
+        }}
       />
 
       {/* Searchable Target Supplier Picker Modal */}

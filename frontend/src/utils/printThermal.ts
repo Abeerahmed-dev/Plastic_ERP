@@ -1,6 +1,6 @@
 import sabirLogoThermal from '../assets/sabirlogo_thermal.png';
-import { getUrduProductName, getUrduText } from './bilingual';
-import { computeUnitTotals, getLineItemUnitLabel } from './productUnit';
+import { getUrduProductName } from './bilingual';
+import { getLineItemUnitLabel } from './productUnit';
 
 export interface ThermalReceiptData {
   invoice: any;
@@ -42,12 +42,173 @@ export function getNextSequentialBillNumber(invoice?: any): string | number {
   }
 }
 
+export interface ReceiptReturnedItem {
+  product_id: string;
+  product_name: string;
+  name_urdu?: string | null;
+  category?: string | null;
+  size_variant: string;
+  base_unit?: string;
+  selected_unit?: string;
+  returned_qty: number;
+  unit_price: number;
+  return_amount: number;
+}
+
+export interface ResolvedReceiptReturnsSummary {
+  hasReturns: boolean;
+  returnedItems: ReceiptReturnedItem[];
+  totalReturnedAmount: number;
+  grossTotal: number;
+  netTotalAfterReturn: number;
+}
+
+export function formatReceiptItemDisplay(item: any): { baseName: string; sizePart: string; englishName: string } {
+  const rawEnglishName = String(item.productName || item.product_name || item.product?.name || 'Item').trim();
+  const explicitSize = String(
+    item.size_variant || item.product_size || item.size || item.variant_size || ''
+  ).trim();
+
+  let baseName = rawEnglishName;
+  let sizePart = explicitSize;
+
+  const parenMatch = rawEnglishName.match(/^(.*?)\s*\(([^)]+)\)$/);
+  if (parenMatch) {
+    baseName = parenMatch[1].trim();
+    if (!sizePart) {
+      sizePart = parenMatch[2].trim();
+    }
+  } else if (!sizePart && rawEnglishName.includes(' - ')) {
+    const idx = rawEnglishName.lastIndexOf(' - ');
+    baseName = rawEnglishName.substring(0, idx).trim();
+    sizePart = rawEnglishName.substring(idx + 3).trim();
+  } else if (sizePart && rawEnglishName.endsWith(` - ${sizePart}`)) {
+    baseName = rawEnglishName.slice(0, -(` - ${sizePart}`.length)).trim();
+  }
+
+  baseName = baseName.replace(/\s*\([^)]*\)$/, '').trim() || rawEnglishName;
+
+  const englishName = sizePart ? `${baseName} (${sizePart})` : rawEnglishName.replace(/([^\s])\(([^)]+)\)$/, '$1 ($2)');
+
+  return { baseName, sizePart, englishName };
+}
+
+export function formatReceiptAmount2(val: number): string {
+  const n = Number(val || 0);
+  if (isNaN(n)) return '0.00';
+  return n.toLocaleString('en-PK', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+export function formatReceiptReturnedQty(qty: number, unitLabel: string): string {
+  const absQty = Math.abs(Number(qty || 0));
+  if (unitLabel.toUpperCase() === 'PCS') {
+    return `${Math.round(absQty)} PCS`;
+  }
+  return `${absQty.toFixed(2)} ${unitLabel}`;
+}
+
+export function resolveReceiptReturnsSummary(invoice: any): ResolvedReceiptReturnsSummary {
+  const round2 = (n: number) => Math.round(n * 100) / 100;
+  const grossTotal = round2(Number(
+    invoice?.original_grand_total ??
+    invoice?.grand_total ??
+    invoice?.original_total ??
+    invoice?.returns_summary?.original_grand_total ??
+    invoice?.returns_summary?.gross_total ??
+    invoice?.total_amount ??
+    0
+  ));
+
+  const apiSummary = invoice?.returns_summary;
+  if (apiSummary && typeof apiSummary === 'object') {
+    const items: ReceiptReturnedItem[] = Array.isArray(apiSummary.returned_items)
+      ? apiSummary.returned_items.map((r: any) => ({
+        product_id: r.product_id || '',
+        product_name: r.product_name || 'Item',
+        name_urdu: r.name_urdu || r.product_name_urdu || null,
+        category: r.category || null,
+        size_variant: String(r.size_variant || r.product_size || r.size || '').trim(),
+        base_unit: r.base_unit,
+        selected_unit: r.selected_unit,
+        returned_qty: round2(Math.abs(Number(r.returned_qty ?? r.quantity ?? 0))),
+        unit_price: round2(Math.abs(Number(r.unit_price || 0))),
+        return_amount: round2(Math.abs(Number(r.return_amount ?? 0))),
+      }))
+      : [];
+    const totalReturnedAmount = round2(
+      invoice?.total_returned_amount !== undefined
+        ? Number(invoice.total_returned_amount)
+        : apiSummary.total_returned_amount !== undefined
+          ? Number(apiSummary.total_returned_amount)
+          : items.reduce((sum, r) => sum + r.return_amount, 0)
+    );
+    const hasReturns = (Boolean(apiSummary.has_returns) && items.length > 0) || totalReturnedAmount > 0;
+    const netTotalAfterReturn = round2(
+      invoice?.net_final_total !== undefined
+        ? Number(invoice.net_final_total)
+        : Math.max(0, grossTotal - totalReturnedAmount)
+    );
+    return {
+      hasReturns,
+      returnedItems: items,
+      totalReturnedAmount,
+      grossTotal,
+      netTotalAfterReturn,
+    };
+  }
+
+  // Fallback for cached invoice objects that have credit_notes but not returns_summary
+  const creditNotes = Array.isArray(invoice?.credit_notes) ? invoice.credit_notes : [];
+  const returnedItems: ReceiptReturnedItem[] = creditNotes.flatMap((cn: any) =>
+    (cn.items || []).map((ci: any) => {
+      const returnedQty = round2(Math.abs(Number(ci.quantity || 0)));
+      const unitPrice = round2(Math.abs(Number(ci.unit_price || 0)));
+      const rawAmount =
+        ci.total_price !== undefined && ci.total_price !== null
+          ? Math.abs(Number(ci.total_price))
+          : returnedQty * unitPrice;
+      return {
+        product_id: ci.product_id || '',
+        product_name: ci.product_name || 'Item',
+        name_urdu: ci.product_name_urdu || ci.name_urdu || null,
+        category: ci.category || null,
+        size_variant: String(ci.size_variant || ci.product_size || ci.size || '').trim(),
+        base_unit: ci.base_unit,
+        selected_unit: ci.selected_unit,
+        returned_qty: returnedQty,
+        unit_price: unitPrice,
+        return_amount: round2(rawAmount),
+      };
+    })
+  );
+  const totalReturnedAmount = round2(
+    invoice?.total_returned_amount !== undefined
+      ? Number(invoice.total_returned_amount)
+      : invoice?.linked_returns_total !== undefined
+        ? Number(invoice.linked_returns_total)
+        : returnedItems.reduce((sum, r) => sum + r.return_amount, 0)
+  );
+  const hasReturns = returnedItems.length > 0 || totalReturnedAmount > 0;
+  return {
+    hasReturns,
+    returnedItems,
+    totalReturnedAmount,
+    grossTotal,
+    netTotalAfterReturn: round2(
+      invoice?.net_final_total !== undefined
+        ? Number(invoice.net_final_total)
+        : Math.max(0, grossTotal - totalReturnedAmount)
+    ),
+  };
+}
+
 export async function printThermalReceipt(data: ThermalReceiptData) {
   const { invoice, items, cashierName, customerName, isDuplicate = false, printBoth = false } = data;
   if (!invoice) return;
 
   const isRefund = Number(invoice.total_amount) < 0;
   const billNumber = getNextSequentialBillNumber(invoice);
+  const invoiceNumber = invoice.invoice_number || invoice.code || `POS-${billNumber}`;
   const invoiceDate = invoice.created_at || invoice.date ? new Date(invoice.created_at || invoice.date).toLocaleString('en-PK', {
     day: '2-digit',
     month: 'short',
@@ -62,39 +223,39 @@ export async function printThermalReceipt(data: ThermalReceiptData) {
   const deliveryCharge = Number(invoice.delivery_charge ?? invoice.delivery_charges ?? invoice.deliveryCharges ?? 0);
   const slipCharges = Number(invoice.slip_charges ?? invoice.slipCharges ?? 0);
   const totalAmount = Number(invoice.total_amount || 0);
+  const returnsSummary = resolveReceiptReturnsSummary(invoice);
+  const hasReturns = returnsSummary.hasReturns;
 
-  // Separate Weight (KG) & Piece (PCS) totals calculation
-  const {
-    formattedTotalWeight,
-    formattedTotalPieces,
-    hasKgItems,
-    hasPcsItems,
-  } = computeUnitTotals(items, {
-    convertBagsToKg: true,
-    kgPrecision: 2,
-    preserveReturnSign: true,
-  });
+  // Total weight calculation
+  const totalWeight = items.reduce((sum, item) => {
+    const isItemReturn = item.isReturn || item.quantity < 0;
+    const unitMultiplier = (item.selected_unit?.toLowerCase() === 'bag' || item.selected_unit?.toLowerCase() === 'bora')
+      ? Number(item.bag_weight_kg || 25.0)
+      : (Number(item.actual_weight_per_unit) > 0 ? Number(item.actual_weight_per_unit) : 1.0);
+    const rawQty = Math.abs(Number(item.quantity) || 0);
+    const qtyKg = Number(item.net_kg_processed) !== 0 && !isNaN(Number(item.net_kg_processed))
+      ? Math.abs(Number(item.net_kg_processed))
+      : rawQty * unitMultiplier;
+    return isItemReturn ? sum - qtyKg : sum + qtyKg;
+  }, 0);
+  const formattedTotalWeight = Number(totalWeight.toFixed(2)).toString();
 
   // Payment method & tender calculation
   const paymentMethod = String(invoice.payment_method || invoice.paymentMethod || 'CASH').toUpperCase();
   const isSplit = paymentMethod === 'SPLIT' || (Number(invoice.split_cash_amount) > 0 && Number(invoice.split_bank_amount) > 0);
   const isBank = !isSplit && (paymentMethod === 'BANK' || paymentMethod === 'BANK_TRANSFER' || !!invoice.bank_name);
   const isCheque = !isSplit && paymentMethod === 'CHEQUE';
-  const isDirectToSupplier = !isSplit && paymentMethod === 'DIRECT_TO_SUPPLIER';
+  const isDirectSupplier = !isSplit && paymentMethod === 'DIRECT_TO_SUPPLIER';
   const bankNameStr = '';
-  const supplierNameRaw = (invoice.counterparty_name || invoice.supplier_name || '').trim();
-  const supplierCityRaw = (invoice.counterparty_city ?? invoice.supplier_city ?? '').trim();
-  const supplierCounterpartyLabel = supplierNameRaw
-    ? (supplierCityRaw ? `${supplierNameRaw} (${supplierCityRaw})` : supplierNameRaw)
-    : '';
 
   const splitCash = Number(invoice.split_cash_amount ?? invoice.cash_tendered ?? 0);
   const splitBank = Number(invoice.split_bank_amount ?? 0);
 
   const paidAmount = Number(invoice.paid_amount ?? invoice.amount_paid ?? 0);
-  const cashTendered = isSplit ? splitCash : (isBank || isCheque || isDirectToSupplier ? paidAmount : Number(invoice.cash_tendered ?? paidAmount));
-  const balanceDue = Number(invoice.balance_due ?? Math.max(0, totalAmount - paidAmount));
-  const changeReturn = isBank || isCheque || isDirectToSupplier ? 0 : Number(invoice.change_returned ?? Math.max(0, (isSplit ? (splitCash + splitBank) : cashTendered) - totalAmount));
+  const effectiveTotal = hasReturns ? returnsSummary.netTotalAfterReturn : totalAmount;
+  const cashTendered = isSplit ? splitCash : (isBank || isCheque || isDirectSupplier ? paidAmount : Number(invoice.cash_tendered ?? paidAmount));
+  const balanceDue = Number(invoice.balance_due ?? Math.max(0, effectiveTotal - paidAmount));
+  const changeReturn = isBank || isCheque || isDirectSupplier ? 0 : Number(invoice.change_returned ?? Math.max(0, (isSplit ? (splitCash + splitBank) : cashTendered) - effectiveTotal));
 
   // Safe printable width for Black Copper BC-86AC: 66mm
   // Column distribution: 52% Item & Urdu, 14% Qty, 17% Rate, 17% Total
@@ -102,189 +263,161 @@ export async function printThermalReceipt(data: ThermalReceiptData) {
     const isItemReturn = item.isReturn || item.quantity < 0;
     const displayQty = isItemReturn ? -Math.abs(item.quantity) : item.quantity;
     const lineTotal = displayQty * item.unit_price;
-    const rawEnglishName = item.productName || item.product_name || 'Item';
-
-    // Parse base product name and size/variant to prevent BiDi inversion
-    let baseName = rawEnglishName;
-    let sizePart = (item.size || item.product_size || item.variant_size || '').trim();
-
-    // Check if English name has parentheses like "abid gold (9x15)" or "abid gold(9x15)"
-    const parenMatch = rawEnglishName.match(/^(.*?)\s*\(([^)]+)\)$/);
-    if (parenMatch) {
-      baseName = parenMatch[1].trim();
-      if (!sizePart) {
-        sizePart = parenMatch[2].trim();
-      }
-    } else if (!sizePart && rawEnglishName.includes(' - ')) {
-      const idx = rawEnglishName.lastIndexOf(' - ');
-      baseName = rawEnglishName.substring(0, idx).trim();
-      sizePart = rawEnglishName.substring(idx + 3).trim();
-    } else if (sizePart && rawEnglishName.endsWith(` - ${sizePart}`)) {
-      baseName = rawEnglishName.slice(0, -(` - ${sizePart}`.length)).trim();
-    }
-
-    // Clean any remaining parentheses size from baseName so Urdu only has pure name
-    baseName = baseName.replace(/\s*\([^)]*\)$/, '').trim();
-
-    // Ensure English name always has a space before size e.g. "abid gold (9x15)"
-    let englishName = rawEnglishName.replace(/([^\s])\(([^)]+)\)$/, '$1 ($2)');
-    if (sizePart && !englishName.includes(sizePart)) {
-      englishName = `${englishName} (${sizePart})`;
-    }
+    const { baseName, sizePart, englishName } = formatReceiptItemDisplay(item);
 
     const urduBase = getUrduProductName(baseName, item.name_urdu || item.product_name_urdu, item.category);
-    const unitLabel = getLineItemUnitLabel(item);
+    const urduSize = sizePart ? (getUrduProductName(sizePart) || sizePart) : '';
 
     return `
       <tr style="vertical-align: top; border-bottom: 1px dotted #bbb;">
-        <td style="padding: 3px 1px; width: 48%; text-align: left; vertical-align: top;">
-          <div style="font-family: Tahoma, Verdana, Arial, sans-serif; font-weight: 800; font-size: 12.5px; line-height: 1.25; letter-spacing: 0.2px; text-align: left; color: #000;">
+        <td style="padding: 2.5px 1px; width: 52%; text-align: left; vertical-align: top;">
+          <div style="font-weight: bold; font-size: 10px; line-height: 1.2; text-align: left; color: #000;">
             ${isItemReturn ? '[REFUND] ' : ''}${englishName}
           </div>
           ${urduBase ? `
-            <div style="font-size: 12px; font-weight: bold; color: #000; text-align: left; line-height: 1.3; margin-top: 1px; direction: ltr; unicode-bidi: isolate;">
+            <div style="font-size: 10px; font-weight: bold; color: #000; text-align: left; line-height: 1.25; margin-top: 1px; direction: ltr; unicode-bidi: isolate;">
               <span dir="rtl" style="font-family: 'Segoe UI', Tahoma, Arial, sans-serif;">${urduBase}</span>
+              ${urduSize ? `
+                <span dir="ltr" style="font-family: Arial, sans-serif; font-size: 9.5px; margin-left: 2px;">
+                  &lrm;- ${urduSize}&lrm;
+                </span>
+              ` : ''}
             </div>
           ` : ''}
         </td>
-        <td style="padding: 3px 1px; width: 18%; text-align: center; vertical-align: top; font-family: Tahoma, Arial, sans-serif; font-size: 11px; font-weight: 700; white-space: nowrap;">
-          ${displayQty} ${unitLabel}
+        <td style="padding: 2.5px 1px; width: 14%; text-align: center; vertical-align: top; font-size: 9.5px; font-weight: 600;">
+          ${displayQty}
         </td>
-        <td style="padding: 3px 1px; width: 17%; text-align: right; vertical-align: top; font-family: Tahoma, Arial, sans-serif; font-size: 11.5px; font-weight: 700;">
+        <td style="padding: 2.5px 1px; width: 17%; text-align: right; vertical-align: top; font-size: 9.5px;">
           ${Number(item.unit_price).toLocaleString()}
         </td>
-        <td style="padding: 3px 3px 3px 1px; width: 17%; text-align: right; vertical-align: top; font-family: Tahoma, Arial, sans-serif; font-weight: 800; font-size: 11.5px;">
+        <td style="padding: 2.5px 3px 2.5px 1px; width: 17%; text-align: right; vertical-align: top; font-weight: bold; font-size: 9.5px;">
           ${lineTotal.toLocaleString()}
         </td>
       </tr>
     `;
   }).join('');
 
+  const returnedItemsHtml = hasReturns
+    ? `
+      <div style="border-top: 1.5px dashed #000; border-bottom: 1.5px dashed #000; padding: 3px 0; margin: 4px 0; font-family: Tahoma, Arial, sans-serif;">
+        <div style="font-size: 11px; font-weight: 900; text-transform: uppercase; letter-spacing: 0.3px; margin-bottom: 2px;">
+          RETURNED ITEMS (LESS)
+        </div>
+        ${returnsSummary.returnedItems.map((ret) => {
+      const { englishName } = formatReceiptItemDisplay(ret);
+      const unitLabel = getLineItemUnitLabel(ret);
+      const qtyStr = formatReceiptReturnedQty(ret.returned_qty, unitLabel);
+      return `
+            <div style="padding: 2px 0; border-top: 1px dotted #999; font-size: 11px;">
+              <div style="font-weight: 800; line-height: 1.25;">${englishName}</div>
+              <div class="flex" style="font-weight: 700; font-size: 10.5px; margin-top: 1px;">
+                <span>Ret: ${qtyStr} @ ${formatReceiptAmount2(ret.unit_price)}</span>
+                <span style="font-weight: 900;">-Rs. ${formatReceiptAmount2(ret.return_amount)}</span>
+              </div>
+            </div>
+          `;
+    }).join('')}
+      </div>
+    `
+    : '';
+
   const renderSlipSection = (asDuplicate: boolean) => `
     <div class="single-slip" style="width: 100%;">
       <!-- Logo & Header -->
       <div class="text-center" style="margin-bottom: 3px;">
         <img src="${sabirLogoThermal}" alt="Logo" style="height: 38px; max-width: 140px; object-fit: contain; margin-bottom: 2px;" />
-        <h1 style="font-size: 15px; font-weight: 900; letter-spacing: 0.5px; text-transform: uppercase; margin-bottom: 3px; font-family: 'Arial Black', Arial, sans-serif;">SABIR PLASTIC STORE</h1>
+        <h1 style="font-size: 13.5px; font-weight: 900; letter-spacing: 0.5px; text-transform: uppercase; margin-bottom: 3px; font-family: 'Arial Black', Arial, sans-serif;">SABIR PLASTIC STORE</h1>
         
         <!-- Address & Phones Box -->
-        <div style="border: 1.5px solid #000; border-radius: 4px; padding: 3px 2px; margin-bottom: 4px; text-align: center; box-sizing: border-box;">
-          <div style="font-size: 10.5px; font-weight: bold; color: #000; line-height: 1.2;">Tower Market, Hyderabad</div>
-          <div style="font-size: 9.2px; font-weight: bold; color: #000; line-height: 1.25; margin-top: 1.5px; letter-spacing: -0.1px;">
+        <div style="border: 1.5px solid #000; border-radius: 4px; padding: 2.5px 2px; margin-bottom: 4px; text-align: center; box-sizing: border-box;">
+          <div style="font-size: 9px; font-weight: bold; color: #000; line-height: 1.2;">Tower Market, Hyderabad</div>
+          <div style="font-size: 7.8px; font-weight: bold; color: #000; line-height: 1.25; margin-top: 1.5px; letter-spacing: -0.2px;">
             022-2612107 | 0333-2396918 | 0333-2696653
           </div>
         </div>
 
         <!-- Sale Bill / Original or Duplicate Bar -->
-        ${asDuplicate ? `
-          <svg width="100%" height="22" viewBox="0 0 200 22" style="display: block; width: 100%; height: 22px; margin-bottom: 4px; overflow: hidden;">
-            <rect x="0" y="0" width="200" height="22" fill="#000000" />
-            <text x="100" y="15" fill="#ffffff" font-family="Arial, Helvetica, sans-serif" font-weight="900" font-size="10.5" text-anchor="middle" letter-spacing="0.4">
-              [ ${isRefund ? 'REFUND BILL' : 'SALE BILL'} | DUPLICATE COPY ]
-            </text>
-          </svg>
-        ` : `
-          <svg width="100%" height="22" viewBox="0 0 200 22" style="display: block; width: 100%; height: 22px; margin-bottom: 4px; overflow: hidden;">
-            <!-- Outer Border -->
-            <rect x="0.75" y="0.75" width="198.5" height="20.5" fill="#ffffff" stroke="#000000" stroke-width="1.5" />
-            <!-- Solid Black Left Half -->
-            <rect x="0" y="0" width="105" height="22" fill="#000000" />
-            <!-- White SALE BILL Text -->
-            <text x="52.5" y="15" fill="#ffffff" font-family="Arial, Helvetica, sans-serif" font-weight="900" font-size="11" text-anchor="middle" letter-spacing="0.5">
-              ${isRefund ? 'REFUND BILL' : 'SALE BILL'}
-            </text>
-            <!-- Center Divider -->
-            <line x1="105" y1="0" x2="105" y2="22" stroke="#000000" stroke-width="1.5" />
-            <!-- Black Original Text -->
-            <text x="152.5" y="15" fill="#000000" font-family="Arial, Helvetica, sans-serif" font-weight="900" font-size="10" text-anchor="middle">
-              Original
-            </text>
-          </svg>
-        `}
+        <svg width="100%" height="22" viewBox="0 0 200 22" style="display: block; width: 100%; height: 22px; margin-bottom: 4px; overflow: hidden;">
+          <!-- Outer Border -->
+          <rect x="0.75" y="0.75" width="198.5" height="20.5" fill="#ffffff" stroke="#000000" stroke-width="1.5" />
+          <!-- Solid Black Left Half -->
+          <rect x="0" y="0" width="105" height="22" fill="#000000" />
+          <!-- White SALE BILL Text -->
+          <text x="52.5" y="15" fill="#ffffff" font-family="Arial, Helvetica, sans-serif" font-weight="900" font-size="10.5" text-anchor="middle" letter-spacing="0.5">
+            ${isRefund ? 'REFUND BILL' : 'SALE BILL'}
+          </text>
+          <!-- Center Divider -->
+          <line x1="105" y1="0" x2="105" y2="22" stroke="#000000" stroke-width="1.5" />
+          <!-- Black Original / Duplicate Text -->
+          <text x="152.5" y="15" fill="#000000" font-family="Arial, Helvetica, sans-serif" font-weight="900" font-size="${asDuplicate ? '9' : '9.5'}" text-anchor="middle">
+            ${asDuplicate ? 'Duplicate' : 'Original'}
+          </text>
+        </svg>
       </div>
 
       <!-- Invoice Details -->
-      <div style="border-top: 1px dashed #000; border-bottom: 1px dashed #000; padding: 3.5px 0; margin-bottom: 4px; font-size: 11px; line-height: 1.4;">
+      <div style="border-top: 1px dashed #000; border-bottom: 1px dashed #000; padding: 3px 0; margin-bottom: 4px; font-size: 9px; line-height: 1.35;">
         <div class="flex">
           <span style="font-weight: bold;">Bill No:</span>
-          <span style="font-weight: 900; font-size: 13px; font-family: Tahoma, Arial, sans-serif;">${billNumber}</span>
+          <span style="font-weight: 900; font-size: 11px; font-family: monospace;">${billNumber}</span>
         </div>
         <div class="flex">
           <span>Date:</span>
-          <span style="font-weight: 600;">${invoiceDate}</span>
+          <span>${invoiceDate}</span>
         </div>
-        ${(() => {
-          const displayCustomer = customerName || invoice.walk_in_customer_name || invoice.customer_name || 'Walk-in Customer';
-          const urduCustomer = displayCustomer && !/[\u0600-\u06FF]/.test(displayCustomer) ? getUrduText(displayCustomer) : '';
-          const displayTransport = invoice.transport && String(invoice.transport).trim() !== '' ? String(invoice.transport).trim() : '';
-          const urduTransport = displayTransport && !/[\u0600-\u06FF]/.test(displayTransport) ? getUrduText(displayTransport) : '';
-          return `
-            <div class="flex" style="align-items: flex-start;">
-              <span>Customer:</span>
-              <span style="text-align: right; max-width: 72%; word-break: break-word; font-weight: bold;">
-                ${displayCustomer}${urduCustomer ? ` / <span dir="rtl" style="font-size: 11px; font-weight: bold; font-family: 'Segoe UI', Tahoma, Arial, sans-serif; unicode-bidi: isolate; display: inline-block;">${urduCustomer}</span>` : ''}
-              </span>
-            </div>
-            ${displayTransport ? `
-            <div class="flex" style="align-items: flex-start;">
-              <span>Transport:</span>
-              <span style="text-align: right; max-width: 72%; word-break: break-word; font-weight: bold;">
-                ${displayTransport}${urduTransport ? ` / <span dir="rtl" style="font-size: 11px; font-weight: bold; font-family: 'Segoe UI', Tahoma, Arial, sans-serif; unicode-bidi: isolate; display: inline-block;">${urduTransport}</span>` : ''}
-              </span>
-            </div>
-            ` : ''}
-          `;
-        })()}
+        <div class="flex">
+          <span>Customer:</span>
+          <span style="font-weight: bold;">${customerName || invoice.walk_in_customer_name || invoice.customer_name || 'Walk-in Customer'}</span>
+        </div>
+        ${invoice.transport && String(invoice.transport).trim() !== '' ? `
+        <div class="flex">
+          <span>Transport:</span>
+          <span style="font-weight: bold;">${invoice.transport}</span>
+        </div>
+        ` : ''}
         <div class="flex">
           <span>Cashier:</span>
-          <span style="font-weight: 600;">${cashierName}</span>
+          <span>${cashierName}</span>
         </div>
       </div>
 
       <!-- Items Table (66mm width with safety right margin) -->
-      <table style="width: 100%; table-layout: fixed; border-collapse: collapse; margin-bottom: 4px; font-size: 11px;">
+      <table style="width: 100%; table-layout: fixed; border-collapse: collapse; margin-bottom: 4px; font-size: 9px;">
         <thead>
-          <tr style="border-bottom: 1.5px solid #000; font-weight: bold;">
-            <th style="padding: 2.5px 1px; width: 48%; text-align: left;">Item</th>
-            <th style="padding: 2.5px 1px; width: 18%; text-align: center;">Qty</th>
-            <th style="padding: 2.5px 1px; width: 17%; text-align: right;">Rate</th>
-            <th style="padding: 2.5px 3px 2.5px 1px; width: 17%; text-align: right;">Total</th>
+          <tr style="border-bottom: 1px solid #000; font-weight: bold;">
+            <th style="padding: 2px 1px; width: 52%; text-align: left;">Item</th>
+            <th style="padding: 2px 1px; width: 14%; text-align: center;">KG</th>
+            <th style="padding: 2px 1px; width: 17%; text-align: right;">Rate</th>
+            <th style="padding: 2px 3px 2px 1px; width: 17%; text-align: right;">Total</th>
           </tr>
         </thead>
         <tbody>
           ${itemsHtml}
         </tbody>
         <tfoot>
-          ${(hasKgItems || !hasPcsItems) ? `
-            <tr style="border-top: 1px dashed #000; font-weight: bold; font-size: 11.5px;">
-              <td style="padding: 3px 1px; width: 48%; text-align: left;">Total Weight:</td>
-              <td style="padding: 3px 1px; width: 18%; text-align: center; white-space: nowrap;">${formattedTotalWeight} KG</td>
-              <td style="padding: 3px 1px; width: 17%;"></td>
-              <td style="padding: 3px 3px 3px 1px; width: 17%;"></td>
-            </tr>
-          ` : ''}
-          ${hasPcsItems ? `
-            <tr style="${hasKgItems ? '' : 'border-top: 1px dashed #000; '}font-weight: bold; font-size: 11.5px;">
-              <td style="padding: 3px 1px; width: 48%; text-align: left;">Total Pieces:</td>
-              <td style="padding: 3px 1px; width: 18%; text-align: center; white-space: nowrap;">${formattedTotalPieces} PCS</td>
-              <td style="padding: 3px 1px; width: 17%;"></td>
-              <td style="padding: 3px 3px 3px 1px; width: 17%;"></td>
-            </tr>
-          ` : ''}
+          <tr style="border-top: 1px dashed #000; font-weight: bold; font-size: 9.5px;">
+            <td style="padding: 2.5px 1px; width: 52%; text-align: left;">Total Weight:</td>
+            <td style="padding: 2.5px 1px; width: 14%; text-align: center; white-space: nowrap;">${formattedTotalWeight} KG</td>
+            <td style="padding: 2.5px 1px; width: 17%;"></td>
+            <td style="padding: 2.5px 3px 2.5px 1px; width: 17%;"></td>
+          </tr>
         </tfoot>
       </table>
 
+      ${returnedItemsHtml}
+
       <!-- Financial Summary -->
-      <div style="padding-top: 2px; margin-bottom: 4px; font-size: 11.5px; font-family: Tahoma, Arial, sans-serif;">
+      <div style="padding-top: 1px; margin-bottom: 4px; font-size: 9.5px;">
+        <div class="flex" style="margin-bottom: 2px; padding-right: 2px; font-weight: bold;">
+          <span>Total Weight:</span>
+          <span>${formattedTotalWeight} KG</span>
+        </div>
         ${asDuplicate ? `
-          <div class="flex" style="margin-bottom: 2px; padding-right: 2px;">
-            <span>Gross Subtotal:</span>
-            <span style="font-weight: 700;">Rs. ${subtotal.toLocaleString()}</span>
-          </div>
-          ${discount > 0 ? `
+          ${slipCharges > 0 ? `
             <div class="flex" style="margin-bottom: 2px; padding-right: 2px;">
-              <span>Discount:</span>
-              <span>- Rs. ${discount.toLocaleString()}</span>
+              <span>Slip Charges:</span>
+              <span>+ Rs. ${slipCharges.toLocaleString()}</span>
             </div>
           ` : ''}
           ${deliveryCharge > 0 ? `
@@ -293,14 +426,29 @@ export async function printThermalReceipt(data: ThermalReceiptData) {
               <span>+ Rs. ${deliveryCharge.toLocaleString()}</span>
             </div>
           ` : ''}
-          <div class="flex" style="font-weight: 900; font-size: 13px; border-top: 1.5px solid #000; border-bottom: 1.5px solid #000; padding: 3px 0; margin: 2.5px 0; padding-right: 2px;">
-            <span>${isRefund ? 'REFUND DUE:' : 'NET PAYABLE:'}</span>
-            <span>Rs. ${Math.abs(totalAmount).toLocaleString()}</span>
-          </div>
+          ${hasReturns ? `
+            <div class="flex" style="font-weight: 700; margin-bottom: 2px; padding-right: 2px; border-top: 1px dashed #000; padding-top: 2px;">
+              <span>Gross Total:</span>
+              <span>Rs. ${formatReceiptAmount2(returnsSummary.grossTotal)}</span>
+            </div>
+            <div class="flex" style="font-weight: 800; margin-bottom: 2px; padding-right: 2px;">
+              <span>Less: Returned Amount:</span>
+              <span>-Rs. ${formatReceiptAmount2(returnsSummary.totalReturnedAmount)}</span>
+            </div>
+            <div class="flex" style="font-weight: 900; font-size: 13px; border-top: 1.5px solid #000; border-bottom: 1.5px solid #000; padding: 3px 0; margin: 2.5px 0; padding-right: 2px;">
+              <span>Net Total:</span>
+              <span>Rs. ${formatReceiptAmount2(returnsSummary.netTotalAfterReturn)}</span>
+            </div>
+          ` : `
+            <div class="flex" style="font-weight: 900; font-size: 13px; border-top: 1.5px solid #000; border-bottom: 1.5px solid #000; padding: 3px 0; margin: 2.5px 0; padding-right: 2px;">
+              <span>${isRefund ? 'REFUND DUE:' : 'NET PAYABLE:'}</span>
+              <span>Rs. ${Math.abs(totalAmount).toLocaleString()}</span>
+            </div>
+          `}
         ` : `
           <div class="flex" style="margin-bottom: 2px; padding-right: 2px;">
             <span>Gross Subtotal:</span>
-            <span style="font-weight: 700;">Rs. ${subtotal.toLocaleString()}</span>
+            <span style="font-weight: 600;">Rs. ${subtotal.toLocaleString()}</span>
           </div>
           ${discount > 0 ? `
             <div class="flex" style="margin-bottom: 2px; padding-right: 2px;">
@@ -314,58 +462,78 @@ export async function printThermalReceipt(data: ThermalReceiptData) {
               <span>+ Rs. ${deliveryCharge.toLocaleString()}</span>
             </div>
           ` : ''}
-          <div class="flex" style="font-weight: 900; font-size: 13px; border-top: 1.5px solid #000; border-bottom: 1.5px solid #000; padding: 3px 0; margin: 2.5px 0; padding-right: 2px;">
-            <span>${isRefund ? 'REFUND DUE:' : 'NET PAYABLE:'}</span>
-            <span>Rs. ${Math.abs(totalAmount).toLocaleString()}</span>
-          </div>
+          ${hasReturns ? `
+            <div class="flex" style="font-weight: 700; margin-bottom: 2px; padding-right: 2px; border-top: 1px dashed #000; padding-top: 2px;">
+              <span>Gross Total:</span>
+              <span>Rs. ${formatReceiptAmount2(returnsSummary.grossTotal)}</span>
+            </div>
+            <div class="flex" style="font-weight: 800; margin-bottom: 2px; padding-right: 2px;">
+              <span>Less: Returned Amount:</span>
+              <span>-Rs. ${formatReceiptAmount2(returnsSummary.totalReturnedAmount)}</span>
+            </div>
+            <div class="flex" style="font-weight: 900; font-size: 13px; border-top: 1.5px solid #000; border-bottom: 1.5px solid #000; padding: 3px 0; margin: 2.5px 0; padding-right: 2px;">
+              <span>Net Total:</span>
+              <span>Rs. ${formatReceiptAmount2(returnsSummary.netTotalAfterReturn)}</span>
+            </div>
+          ` : `
+            <div class="flex" style="font-weight: 900; font-size: 13px; border-top: 1.5px solid #000; border-bottom: 1.5px solid #000; padding: 3px 0; margin: 2.5px 0; padding-right: 2px;">
+              <span>${isRefund ? 'REFUND DUE:' : 'NET PAYABLE:'}</span>
+              <span>Rs. ${Math.abs(totalAmount).toLocaleString()}</span>
+            </div>
+          `}
           ${!isRefund ? `
             ${isSplit ? `
-              <div class="flex" style="font-weight: 700; margin-bottom: 2px; padding-right: 2px;">
+              <div class="flex" style="font-weight: 600; margin-bottom: 2px; padding-right: 2px;">
                 <span>Payment Mode:</span>
                 <span style="font-weight: bold;">Split (Cash + Bank)</span>
               </div>
-              <div class="flex" style="font-weight: 700; margin-bottom: 2px; padding-right: 2px;">
+              <div class="flex" style="font-weight: 600; margin-bottom: 2px; padding-right: 2px;">
                 <span>Cash Paid / نقد:</span>
                 <span style="font-weight: bold;">Rs. ${splitCash.toLocaleString()}</span>
               </div>
-              <div class="flex" style="font-weight: 700; margin-bottom: 2px; padding-right: 2px;">
+              <div class="flex" style="font-weight: 600; margin-bottom: 2px; padding-right: 2px;">
                 <span>Bank Transfer${bankNameStr} / بینک:</span>
                 <span style="font-weight: bold;">Rs. ${splitBank.toLocaleString()}</span>
               </div>
             ` : isBank ? `
-              <div class="flex" style="font-weight: 700; margin-bottom: 2px; padding-right: 2px;">
+              <div class="flex" style="font-weight: 600; margin-bottom: 2px; padding-right: 2px;">
                 <span>Bank Transfer${bankNameStr}:</span>
                 <span>Rs. ${paidAmount.toLocaleString()}</span>
               </div>
             ` : isCheque ? `
-              <div class="flex" style="font-weight: 700; margin-bottom: 2px; padding-right: 2px;">
+              <div class="flex" style="font-weight: 600; margin-bottom: 2px; padding-right: 2px;">
                 <span>Cheque Payment${bankNameStr}:</span>
                 <span>Rs. ${paidAmount.toLocaleString()}</span>
               </div>
-            ` : isDirectToSupplier ? `
-              <div class="flex" style="font-weight: 700; margin-bottom: 1px; padding-right: 2px;">
-                <span>DIRECT TO SUPPLIER:</span>
-                <span>Rs. ${paidAmount.toLocaleString()}</span>
+            ` : isDirectSupplier ? `
+              <div class="flex" style="font-weight: 600; margin-bottom: 2px; padding-right: 2px;">
+                <span>Payment Mode:</span>
+                <span style="font-weight: bold;">Direct to Supplier</span>
               </div>
-              ${supplierCounterpartyLabel ? `
-              <div style="font-size: 11px; font-weight: 700; margin-bottom: 2px; padding-right: 2px;">
-                ${supplierCounterpartyLabel}
-              </div>
+              ${invoice.supplier_name ? `
+                <div class="flex" style="font-weight: 600; margin-bottom: 2px; padding-right: 2px;">
+                  <span>Supplier / سپلائر:</span>
+                  <span style="font-weight: bold;">${invoice.supplier_name}</span>
+                </div>
               ` : ''}
+              <div class="flex" style="font-weight: 600; margin-bottom: 2px; padding-right: 2px;">
+                <span>Settled / رقم ادا:</span>
+                <span style="font-weight: bold;">Rs. ${paidAmount.toLocaleString()}</span>
+              </div>
             ` : `
-              <div class="flex" style="font-weight: 700; margin-bottom: 2px; padding-right: 2px;">
+              <div class="flex" style="font-weight: 600; margin-bottom: 2px; padding-right: 2px;">
                 <span>Cash Tendered:</span>
                 <span>Rs. ${cashTendered.toLocaleString()}</span>
               </div>
             `}
             ${changeReturn > 0 ? `
-              <div class="flex" style="font-weight: bold; font-size: 12px; background: #eee; padding: 2px 3px; border: 1px dashed #000; margin-top: 2px;">
+              <div class="flex" style="font-weight: bold; font-size: 10px; background: #eee; padding: 1.5px 3px; border: 1px dashed #000; margin-top: 2px;">
                 <span>Change Due:</span>
                 <span>Rs. ${changeReturn.toLocaleString()}</span>
               </div>
             ` : ''}
             ${balanceDue > 0 ? `
-              <div class="flex" style="font-weight: bold; font-size: 12px; border-top: 1px dashed #000; padding: 2.5px 0; margin-top: 2px;">
+              <div class="flex" style="font-weight: bold; font-size: 10.5px; border-top: 1px dashed #000; padding: 2px 0; margin-top: 2px;">
                 <span>Balance Due / باقی:</span>
                 <span>Rs. ${balanceDue.toLocaleString()}</span>
               </div>
@@ -375,16 +543,14 @@ export async function printThermalReceipt(data: ThermalReceiptData) {
       </div>
 
       <!-- Footer Notes -->
-      <div style="text-align: center; font-size: 10px; margin-top: 2px; padding-top: 2.5px; ${asDuplicate ? '' : 'border-top: 1px dashed #000; '}line-height: 1.25;">
-        ${asDuplicate ? '' : `
-          <p style="font-weight: bold;">Thank You For Your Business!</p>
-          <div style="border: 1.5px solid #000; border-radius: 4px; padding: 3px 4px; margin: 3px auto 2px auto; text-align: center; box-sizing: border-box;">
-            <p style="font-size: 11px; font-weight: bold; color: #000; font-family: 'Segoe UI', Tahoma, Arial, sans-serif; text-align: center; line-height: 1.35; margin: 0;" dir="rtl">
-              نوٹ: مال نہ ملنے کی صورت میں 15 دن میں رابطہ کریں اس کے بعد کمپنی ذمہ دار نہیں ہوگی۔ شکریہ
-            </p>
-          </div>
-        `}
-        <p style="font-size: 10px; color: #111; margin-top: 4px;">*software manufactured by PENTACORE SOLUTION </br> ph no 0335-3392443 / 0333-8200344*</p>
+      <div style="text-align: center; font-size: 8px; margin-top: 2px; padding-top: 2px; border-top: 1px dashed #000; line-height: 1.2;">
+        <p style="font-weight: bold;">Thank You For Your Business!</p>
+        <div style="border: 1.5px solid #000; border-radius: 4px; padding: 3px 4px; margin: 3px auto 2px auto; text-align: center; box-sizing: border-box;">
+          <p style="font-size: 9.5px; font-weight: bold; color: #000; font-family: 'Segoe UI', Tahoma, Arial, sans-serif; text-align: center; line-height: 1.35; margin: 0;" dir="rtl">
+            نوٹ: مال نہ ملنے کی صورت میں 15 دن میں رابطہ کریں اس کے بعد کمپنی ذمہ دار نہیں ہوگی۔ شکریہ
+          </p>
+        </div>
+        <p style="font-size: 9.5px; color: #111; margin-top: 4px;">*software manufactured by PENTACORE SOLUTION </br> ph no 0335-3392443 / 0333-8200344*</p>
       </div>
     </div>
   `;
@@ -436,9 +602,9 @@ export async function printThermalReceipt(data: ThermalReceiptData) {
             min-height: 0 !important;
             background: #ffffff !important;
             color: #000000 !important;
-            font-family: Tahoma, Arial, Helvetica, sans-serif;
-            font-size: 12px;
-            line-height: 1.3;
+            font-family: Arial, Helvetica, sans-serif;
+            font-size: 10px;
+            line-height: 1.25;
           }
           .receipt-container {
             width: 76mm;
@@ -523,44 +689,30 @@ export async function printThermalReceipt(data: ThermalReceiptData) {
   doc.write(html);
   doc.close();
 
-  // Wait for images and fonts with short safety timeouts so offline mode never blocks win.print()
+  // Wait for images and fonts to be ready in the isolated iframe, then print immediately
+  // Logo aur fonts load hone ka intezar
   await Promise.all(
-    Array.from(doc.images).map((img) => {
-      if (img.complete) return Promise.resolve();
-      return new Promise<void>((res) => {
-        let settled = false;
-        const done = () => {
-          if (!settled) {
-            settled = true;
-            res();
-          }
-        };
-        img.onload = done;
-        img.onerror = done;
-        setTimeout(done, 250);
-      });
-    })
+    Array.from(doc.images).map((img) =>
+      img.complete
+        ? Promise.resolve()
+        : new Promise<void>((res) => {
+          img.onload = img.onerror = () => res();
+        })
+    )
   );
-  try {
-    if ((doc as any).fonts?.ready) {
-      await Promise.race([
-        (doc as any).fonts.ready,
-        new Promise<void>((res) => setTimeout(res, 150)),
-      ]);
-    }
-  } catch { /* ignore font readiness errors */ }
+  try { await (doc as any).fonts?.ready; } catch { }
 
   // Receipt ki asli height measure karein
   const slipPages = doc.querySelectorAll('.slip-page');
   let heightMm = 0;
   if (slipPages.length > 1) {
-    const heights = Array.from(slipPages).map((el) => Math.ceil((el as HTMLElement).getBoundingClientRect().height || 0));
-    const maxHeightPx = Math.max(300, ...heights);
+    const heights = Array.from(slipPages).map((el) => Math.ceil((el as HTMLElement).getBoundingClientRect().height));
+    const maxHeightPx = Math.max(...heights);
     heightMm = Math.ceil((maxHeightPx * 25.4) / 96) + 4; // 4mm safety
     iframe.style.height = `${maxHeightPx}px`;
   } else {
-    const container = doc.querySelector('.receipt-container') as HTMLElement | null;
-    const heightPx = Math.max(300, Math.ceil(container?.getBoundingClientRect().height || 0));
+    const container = doc.querySelector('.receipt-container') as HTMLElement;
+    const heightPx = Math.ceil(container.getBoundingClientRect().height);
     heightMm = Math.ceil((heightPx * 25.4) / 96) + 4; // 4mm safety
     iframe.style.height = `${heightPx}px`;
   }
@@ -582,19 +734,8 @@ export async function printThermalReceipt(data: ThermalReceiptData) {
     const win = iframe.contentWindow;
     if (win) {
       win.onafterprint = finish;
-      try {
-        win.focus();
-        win.print();
-      } catch (err) {
-        console.error('Thermal iframe print error:', err);
-        try {
-          window.print();
-        } catch {
-          // ignore
-        }
-      }
-    } else {
-      finish();
+      win.focus();
+      win.print();
     }
     setTimeout(finish, 500);
   });

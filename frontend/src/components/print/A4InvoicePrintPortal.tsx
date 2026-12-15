@@ -16,12 +16,20 @@ export function prepareInvoiceForPrint(invoice: any, allProducts: any[] = []): a
     const prod = allProducts.find((p) => p.id === item.product_id);
     const resolvedBaseUnit = item.base_unit || prod?.base_unit || prod?.uom_abbreviation;
     const resolvedUnit = resolvedBaseUnit ? getProductUnit({ base_unit: resolvedBaseUnit }) : (item.selected_unit || 'KG');
+    const resolvedSize =
+      (item.size_variant && String(item.size_variant).trim()) ||
+      (item.product_size && String(item.product_size).trim()) ||
+      (prod?.size && String(prod.size).trim()) ||
+      (item.size && String(item.size).trim()) ||
+      '';
     return {
       ...item,
       product_name: item.product_name || item.name || prod?.name || 'Product',
       product_name_urdu: item.product_name_urdu || item.name_urdu || prod?.name_urdu,
       product_code: item.product_code || item.code || prod?.code,
-      size: item.size || item.product_size || prod?.size || '',
+      size: resolvedSize,
+      product_size: resolvedSize,
+      size_variant: resolvedSize,
       category: item.category || prod?.category_name || prod?.category,
       base_unit: resolvedBaseUnit || resolvedUnit,
       selected_unit: resolvedUnit === 'PCS' ? 'PCS' : (item.selected_unit || resolvedUnit),

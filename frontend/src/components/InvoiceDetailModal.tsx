@@ -19,6 +19,7 @@ export interface InvoiceDetailItem {
   category?: string;
   product_code?: string;
   product_size?: string | null;
+  size_variant?: string | null;
   size?: string | null;
   batch_number?: string;
   batch_weight_per_unit?: number;
@@ -58,9 +59,14 @@ export interface InvoiceDetailData {
   cartage_badana?: number;
   slip_charges?: number;
   total_amount: number;
+  grand_total?: number;
+  original_grand_total?: number;
+  original_total?: number;
   paid_amount: number;
   amount_paid?: number;
+  total_returned_amount?: number;
   linked_returns_total?: number;
+  net_final_total?: number;
   net_total?: number;
   net_invoice_total?: number;
   balance_due?: number;
@@ -147,20 +153,38 @@ export default function InvoiceDetailModal({ isOpen, onClose, invoice, type = 's
   const statusUpper = (invoice.status || 'UNPAID').toUpperCase();
 
   // Child Returns Calculation (Credit Notes for sales, Debit Notes for purchases)
+  const round2 = (n: number) => Math.round(n * 100) / 100;
   const childReturns = (type === 'purchase' ? (invoice.linked_debit_notes || invoice.credit_notes) : invoice.credit_notes) || [];
-  const hasReturns = childReturns.length > 0 || (invoice.items || []).some((i) => Number(i.returned_quantity || 0) > 0);
-  const totalReturnedAmount = invoice.linked_returns_total !== undefined
-    ? Number(invoice.linked_returns_total)
-    : childReturns.reduce((acc, cn) => acc + Math.abs(Number(cn.total_amount || 0)), 0);
+  const totalReturnedAmount = round2(
+    invoice.total_returned_amount !== undefined
+      ? Number(invoice.total_returned_amount)
+      : invoice.linked_returns_total !== undefined
+        ? Number(invoice.linked_returns_total)
+        : childReturns.reduce((acc, cn) => acc + Math.abs(Number(cn.total_amount || 0)), 0)
+  );
+  const hasReturns =
+    childReturns.length > 0 ||
+    totalReturnedAmount > 0 ||
+    (invoice.items || []).some((i) => Number(i.returned_quantity || 0) > 0);
 
-  const netFinalInvoiceTotal = invoice.net_invoice_total !== undefined
-    ? Number(invoice.net_invoice_total)
-    : Math.round((totalAmount - totalReturnedAmount) * 100) / 100;
+  const originalGrandTotal = round2(Number(
+    invoice.original_grand_total ??
+    invoice.grand_total ??
+    invoice.original_total ??
+    invoice.total_amount ??
+    0
+  ));
+
+  const netFinalInvoiceTotal = round2(
+    invoice.net_final_total !== undefined
+      ? Number(invoice.net_final_total)
+      : Math.max(0, originalGrandTotal - totalReturnedAmount)
+  );
 
   // CRITICAL: True net balance without Math.max(0, ...). Allow negative numbers for OVERPAID state.
   const balanceDue = invoice.balance_due !== undefined
     ? Number(invoice.balance_due)
-    : Math.round((netFinalInvoiceTotal - paidAmount) * 100) / 100;
+    : round2(netFinalInvoiceTotal - paidAmount);
 
   const isPcsLine = (item: any) => {
     const prod = allProducts.find((p) => p.id === item.product_id);
@@ -270,7 +294,7 @@ export default function InvoiceDetailModal({ isOpen, onClose, invoice, type = 's
     try {
       setIsPrintingPOS(true);
       let fullInvoice: any = invoice;
-      if (!fullInvoice.items || fullInvoice.items.length === 0) {
+      if (!(fullInvoice as any).is_offline_pending) {
         fullInvoice = await invoicesService.getInvoice(invoice.id);
       }
       const items = fullInvoice.items || [];
@@ -444,9 +468,10 @@ export default function InvoiceDetailModal({ isOpen, onClose, invoice, type = 's
                     const netQty = Math.max(0, origQty - returnedQty);
 
                     const productSize =
+                      item.size_variant ||
                       item.product_size ||
-                      item.size ||
-                      matchingProduct?.size;
+                      matchingProduct?.size ||
+                      item.size;
                     const urduName = getUrduProductName(
                       item.product_name,
                       item.name_urdu || item.product_name_urdu || matchingProduct?.name_urdu,
@@ -585,10 +610,10 @@ export default function InvoiceDetailModal({ isOpen, onClose, invoice, type = 's
               )}
               <div className="flex justify-between font-bold text-slate-900 text-sm pt-1 border-t border-slate-200">
                 <span>Original Grand Total:</span>
-                <span className={`font-mono ${isReturnNote ? 'text-red-600 font-bold' : ''}`}>{formatPKR(totalAmount)}</span>
+                <span className={`font-mono ${isReturnNote ? 'text-red-600 font-bold' : ''}`}>{formatPKR(originalGrandTotal)}</span>
               </div>
 
-              {childReturns.length > 0 && (
+              {(childReturns.length > 0 || totalReturnedAmount > 0) && (
                 <>
                   <div className="flex justify-between font-bold text-red-600 text-xs">
                     <span>Less Returns ({type === 'purchase' ? 'Debit Notes' : 'Credit Notes'}):</span>

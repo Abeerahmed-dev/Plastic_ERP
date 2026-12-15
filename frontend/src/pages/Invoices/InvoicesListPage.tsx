@@ -848,6 +848,7 @@ export default function InvoicesListPage({ defaultType }: InvoicesListPageProps 
           <InvoiceFormModal
             isOpen={isModalOpen}
             initialHeldData={resumedHeldData}
+            onHeldDataConsumed={() => setResumedHeldData(null)}
             onClose={handleInvoiceModalClose}
             onSuccess={handleInvoiceModalSuccess}
           />
@@ -855,6 +856,7 @@ export default function InvoicesListPage({ defaultType }: InvoicesListPageProps 
           <InvoicePOSModal
             isOpen={isModalOpen}
             initialHeldData={resumedHeldData}
+            onHeldDataConsumed={() => setResumedHeldData(null)}
             onSwitchToClassic={() => setUseClassicModal(true)}
             onClose={handleInvoiceModalClose}
             onSuccess={handleInvoiceModalSuccess}

@@ -97,10 +97,10 @@ export async function getBankAccountBalanceDetail(
     ? trx('bank_transactions')
         .where('bank_account_id', accountId)
         .where((qb) => {
-          qb.whereNull('source').orWhereNotIn('source', ['OPEX', 'PAYMENT', 'SUPPLIER_PAYMENT', 'SUPPLIER_ADVANCE', 'CUSTOMER_ADVANCE', 'SALES', 'POS', 'SALES_INVOICE']);
+          qb.whereNull('source').orWhereNotIn('source', ['OPEX', 'PAYMENT', 'SUPPLIER_PAYMENT', 'SUPPLIER_ADVANCE', 'CUSTOMER_ADVANCE', 'SALES', 'POS', 'SALES_INVOICE', 'SALES_RETURN']);
         })
         .where((qb) => {
-          qb.whereNull('category').orWhereNotIn('category', ['SUPPLIER_ADVANCE', 'CUSTOMER_ADVANCE', 'SALES', 'POS']);
+          qb.whereNull('category').orWhereNotIn('category', ['SUPPLIER_ADVANCE', 'CUSTOMER_ADVANCE', 'SALES', 'POS', 'SALES_RETURN']);
         })
     : Promise.resolve([]);
 
@@ -509,10 +509,10 @@ export async function getBankAccountTransactions(
     ? db('bank_transactions')
         .where('bank_account_id', accountId)
         .where((qb) => {
-          qb.whereNull('source').orWhereNotIn('source', ['OPEX', 'PAYMENT', 'SUPPLIER_PAYMENT', 'SUPPLIER_ADVANCE', 'CUSTOMER_ADVANCE', 'SALES', 'POS', 'SALES_INVOICE']);
+          qb.whereNull('source').orWhereNotIn('source', ['OPEX', 'PAYMENT', 'SUPPLIER_PAYMENT', 'SUPPLIER_ADVANCE', 'CUSTOMER_ADVANCE', 'SALES', 'POS', 'SALES_INVOICE', 'SALES_RETURN']);
         })
         .where((qb) => {
-          qb.whereNull('category').orWhereNotIn('category', ['SUPPLIER_ADVANCE', 'CUSTOMER_ADVANCE', 'SALES', 'POS']);
+          qb.whereNull('category').orWhereNotIn('category', ['SUPPLIER_ADVANCE', 'CUSTOMER_ADVANCE', 'SALES', 'POS', 'SALES_RETURN']);
         })
         .select('id', 'amount', 'transaction_date', 'description', 'type', 'category', 'created_at')
     : Promise.resolve([]);
@@ -553,6 +553,22 @@ export async function getBankAccountTransactions(
   for (const c of custRows) {
     const rawDate = c.payment_date ? new Date(c.payment_date) : new Date(c.created_at || Date.now());
     const dateStr = rawDate.toISOString().split('T')[0];
+    const rawAmount = Number(c.amount || 0);
+    if (rawAmount < 0) {
+      rawTxList.push({
+        id: c.id,
+        rawDate,
+        dateStr,
+        description: c.notes || `Sales Return Refund (${c.customer_name || 'Walk-in Customer'})`,
+        type: 'OUTFLOW',
+        transaction_type: 'WITHDRAWAL',
+        source: 'OUTFLOW',
+        source_type: 'OUTFLOW',
+        category: 'SALES_RETURN',
+        amount: Math.round(Math.abs(rawAmount) * 100) / 100,
+      });
+      continue;
+    }
     const isPos = Boolean(
       (c.payment_number && c.payment_number.includes('POS')) ||
       (c.invoice_number && c.invoice_number.startsWith('POS')) ||
@@ -574,7 +590,7 @@ export async function getBankAccountTransactions(
       source,
       source_type: source,
       category: isPos ? 'POS' : 'CUSTOMER_PAYMENT',
-      amount: Math.round(Number(c.amount || 0) * 100) / 100,
+      amount: Math.round(rawAmount * 100) / 100,
     });
   }
 

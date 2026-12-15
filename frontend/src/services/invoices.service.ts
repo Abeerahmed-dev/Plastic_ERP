@@ -29,7 +29,15 @@ export const invoicesService = {
     return response.data.data;
   },
 
-  createSalesReturn: async (parentInvoiceId: string, data: { return_reason: string; items: { product_id: string; return_quantity: number }[] }): Promise<Invoice> => {
+  createSalesReturn: async (
+    parentInvoiceId: string,
+    data: {
+      return_reason: string;
+      refund_mode?: 'LEDGER_ADJUSTMENT' | 'CASH' | 'BANK';
+      bank_account_id?: string | number | null;
+      items: { product_id: string; return_quantity: number }[];
+    }
+  ): Promise<Invoice> => {
     const response = await api.post<ApiSuccess<Invoice>>(`/sales/${parentInvoiceId}/returns`, data);
     return response.data.data;
   },

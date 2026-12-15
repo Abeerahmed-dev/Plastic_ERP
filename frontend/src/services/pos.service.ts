@@ -7,6 +7,8 @@ export interface POSCheckoutItem {
   product_id: string;
   quantity: number;
   selected_unit?: string;
+  size?: string;
+  size_variant?: string;
   unit_price: number;
   price?: number;
 }

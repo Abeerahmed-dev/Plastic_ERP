@@ -19,7 +19,7 @@ import suppliersRouter from './modules/suppliers/suppliers.router';
 import categoriesRouter from './modules/categories/categories.router';
 import productsRouter from './modules/products/products.router';
 import invoicesRouter from './modules/invoices/invoices.router';
-import { syncOfflineInvoices } from './modules/invoices/invoices.controller';
+import { syncOfflineInvoices, createSalesReturn } from './modules/invoices/invoices.controller';
 import paymentsRouter from './modules/payments/payments.router';
 import advancesRouter from './modules/advances/advances.router';
 import refundsRouter from './modules/refunds/refunds.router';
@@ -146,6 +146,13 @@ export function createApp(): Application {
     syncOfflineInvoices
   );
   v1Router.use('/sales', invoicesRouter);
+  v1Router.post(
+    '/sales-returns',
+    requireAuth,
+    requirePermission('sales:write'),
+    verifyRole(['OWNER', 'ADMIN', 'CASHIER']),
+    createSalesReturn
+  );
   v1Router.use('/purchases', purchasesRouter);
   v1Router.use('/purchase-invoices', purchasesRouter);
   v1Router.use('/purchase-returns', purchaseReturnsRouter);
