@@ -183,8 +183,11 @@ export function createApp(): Application {
   app.use('/api', v1Router);
 
   // ─── Monolith: Serve Compiled Frontend SPA ───
-  const frontendDistPath = path.resolve(__dirname, '../../frontend/dist');
-  if (fs.existsSync(frontendDistPath)) {
+  const frontendDistPath = [
+    path.resolve(__dirname, '../../frontend/dist'),    // dev (ts-node-dev: backend/src)
+    path.resolve(__dirname, '../../../frontend/dist'), // prod (compiled: backend/dist/src)
+  ].find((candidate) => fs.existsSync(candidate));
+  if (frontendDistPath) {
     app.use(express.static(frontendDistPath));
 
     // Handle React client-side SPA routing (serves index.html for all non-API paths)
