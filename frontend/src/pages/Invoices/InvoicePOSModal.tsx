@@ -1416,13 +1416,8 @@ export const InvoicePOSModal = ({
                   id="pos-invoice-date"
                   value={invoiceDate}
                   onChange={setInvoiceDate}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      focusField('pos-invoice-transport', true);
-                    }
-                  }}
-                  className="block w-full rounded-xl border border-slate-300 px-3 py-1.5 text-xs font-semibold bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 dark:bg-[#161925] dark:border-[#2D3349] dark:text-white"
+                  disabled={true}
+                  className="block w-full rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-semibold bg-slate-100 text-slate-600 cursor-not-allowed dark:bg-[#121520] dark:border-[#23283B] dark:text-slate-400"
                 />
               </div>
 

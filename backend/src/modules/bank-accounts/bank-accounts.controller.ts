@@ -3,6 +3,11 @@ import { ok } from '../../shared/apiResponse';
 import { ValidationError } from '../../shared/errors';
 import { createBankAccountSchema, updateBankAccountSchema, transferFundsSchema } from './bank-accounts.schemas';
 import * as bankService from './bank-accounts.service';
+import {
+  listCashToBankTransfers,
+  updateCashToBankTransfer,
+  deleteCashToBankTransfer,
+} from './bank-accounts.repository';
 
 export async function listBankAccountsController(_req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
@@ -84,6 +89,46 @@ export async function transferFundsController(req: Request, res: Response, next:
       throw new ValidationError(parsed.error.errors.map((e) => e.message).join(', '));
     }
     const result = await bankService.executeFundsTransfer(parsed.data, req.user?.id);
+    res.status(200).json(ok(result));
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function listCashToBankTransfersController(_req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const data = await listCashToBankTransfers();
+    res.status(200).json(ok(data));
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function updateCashToBankTransferController(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const { id } = req.params;
+    const { bank_account_id, amount, transaction_date, description, direction } = req.body;
+    const result = await updateCashToBankTransfer(
+      id,
+      {
+        bank_account_id,
+        amount: Number(amount),
+        transaction_date,
+        description,
+        direction: direction === 'BANK_TO_CASH' ? 'BANK_TO_CASH' : direction === 'CASH_TO_BANK' ? 'CASH_TO_BANK' : undefined,
+      },
+      req.user?.id
+    );
+    res.status(200).json(ok(result));
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function deleteCashToBankTransferController(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const { id } = req.params;
+    const result = await deleteCashToBankTransfer(id);
     res.status(200).json(ok(result));
   } catch (err) {
     next(err);

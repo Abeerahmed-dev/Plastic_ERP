@@ -103,7 +103,7 @@ export const EmployeeFormModal = ({
     const newErrors: Record<string, string> = {};
 
     if (!name.trim()) newErrors.name = 'Worker name is required';
-    
+
     const isOther = designation === 'Others' || designation === 'Other';
     const finalDesignation = isOther ? customDesignation.trim() : designation;
     if (!finalDesignation) newErrors.designation = 'Designation is required';
@@ -184,9 +184,9 @@ export const EmployeeFormModal = ({
                 onChange={(e) => setStatus(e.target.value as EmployeeStatus)}
                 className="w-full rounded-xl border border-slate-300 py-2.5 px-3.5 text-sm font-semibold text-slate-800 bg-white focus:ring-2 focus:ring-blue-500 focus:outline-none"
               >
-                <option value="ACTIVE">ðŸŸ¢ Active on Duty</option>
-                <option value="ON_LEAVE">ðŸŸ¡ On Leave / Temporary</option>
-                <option value="INACTIVE">ðŸ”´ Inactive / Left</option>
+                <option value="ACTIVE">Active on Duty</option>
+                <option value="ON_LEAVE">On Leave / Temporary</option>
+                <option value="INACTIVE">Inactive / Left</option>
               </select>
             </div>
           </div>
@@ -207,9 +207,8 @@ export const EmployeeFormModal = ({
                   if (errors.name) setErrors({ ...errors, name: '' });
                 }}
                 placeholder="e.g. Muhammad Ali"
-                className={`w-full rounded-xl border py-2.5 px-3.5 text-sm font-semibold text-slate-800 focus:ring-2 focus:ring-blue-500 focus:outline-none ${
-                  errors.name ? 'border-red-400 bg-red-50/30' : 'border-slate-300'
-                }`}
+                className={`w-full rounded-xl border py-2.5 px-3.5 text-sm font-semibold text-slate-800 focus:ring-2 focus:ring-blue-500 focus:outline-none ${errors.name ? 'border-red-400 bg-red-50/30' : 'border-slate-300'
+                  }`}
               />
               {errors.name && (
                 <span className="text-xs text-red-500 flex items-center gap-1 mt-1">
@@ -353,9 +352,8 @@ export const EmployeeFormModal = ({
                     if (errors.salary) setErrors({ ...errors, salary: '' });
                   }}
                   placeholder="e.g. 25000"
-                  className={`w-full rounded-xl border py-2.5 pl-11 pr-3.5 text-sm font-bold text-slate-900 focus:ring-2 focus:ring-blue-500 focus:outline-none font-mono ${
-                    errors.salary ? 'border-red-400 bg-red-50/30' : 'border-slate-300'
-                  }`}
+                  className={`w-full rounded-xl border py-2.5 pl-11 pr-3.5 text-sm font-bold text-slate-900 focus:ring-2 focus:ring-blue-500 focus:outline-none font-mono ${errors.salary ? 'border-red-400 bg-red-50/30' : 'border-slate-300'
+                    }`}
                 />
               </div>
               {errors.salary && (

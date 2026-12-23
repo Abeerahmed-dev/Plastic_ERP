@@ -371,7 +371,15 @@ export const EmployeePaymentModal: React.FC<EmployeePaymentModalProps> = ({
               <>
                 <div className="flex items-center justify-between text-xs">
                   <span className="text-slate-600">
-                    {isOutflow ? '(-) Advance / Deduction:' : '(+) Accrued / Bonus:'}
+                    {transactionType === 'SALARY'
+                      ? '(+) Monthly Salary:'
+                      : transactionType === 'BONUS'
+                        ? '(+) Bonus:'
+                        : transactionType === 'PAYMENT'
+                          ? '(-) Salary Payment:'
+                          : transactionType === 'DEDUCTION'
+                            ? '(-) Deduction:'
+                            : '(-) Advance:'}
                   </span>
                   <span className={`font-bold ${isOutflow ? 'text-rose-600' : 'text-emerald-600'}`}>
                     {isOutflow ? `- Rs. ${numAmount.toLocaleString()}` : `+ Rs. ${numAmount.toLocaleString()}`}

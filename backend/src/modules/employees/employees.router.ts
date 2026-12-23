@@ -19,12 +19,12 @@ router.use(requireAuth);
 router.get('/', verifyRole(['OWNER', 'ADMIN', 'ACCOUNTANT']), listEmployeesController);
 router.get('/:id', verifyRole(['OWNER', 'ADMIN', 'ACCOUNTANT']), getEmployeeByIdController);
 router.post('/', verifyRole(['OWNER', 'ADMIN']), createEmployeeController);
-router.put('/:id', verifyRole(['OWNER', 'ADMIN']), updateEmployeeController);
+router.put('/:id', verifyRole(['OWNER', 'ADMIN', 'ACCOUNTANT']), updateEmployeeController);
 router.delete('/:id', verifyRole(['OWNER', 'ADMIN']), deleteEmployeeController);
 
 // Employee Ledger & Advances
 router.get('/:id/ledger', verifyRole(['OWNER', 'ADMIN', 'ACCOUNTANT']), getEmployeeLedgerController);
 router.post('/:id/ledger', verifyRole(['OWNER', 'ADMIN', 'ACCOUNTANT']), addEmployeeLedgerEntryController);
-router.delete('/:id/ledger/:entryId', verifyRole(['OWNER', 'ADMIN']), deleteEmployeeLedgerEntryController);
+router.delete('/:id/ledger/:entryId', verifyRole(['OWNER', 'ADMIN', 'ACCOUNTANT']), deleteEmployeeLedgerEntryController);
 
 export { router as employeesRouter };

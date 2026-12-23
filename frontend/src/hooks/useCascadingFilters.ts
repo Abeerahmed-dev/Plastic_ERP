@@ -178,13 +178,24 @@ export function useCascadingFilters<T extends CascadingFilterRow = CascadingFilt
   // If selectedName is active, filter the invoices array to only include invoice_numbers
   // linked to that specific entity ID (or entity name).
   const availableInvoices = useMemo(() => {
-    if (!selectedName) return [];
-
     const effectiveInvoiceSource = (options?.invoices && options.invoices.length > 0)
       ? options.invoices
       : dataset;
 
     if (!Array.isArray(effectiveInvoiceSource) || effectiveInvoiceSource.length === 0) return [];
+
+    if (!selectedName) {
+      const invSet = new Set<string>();
+      for (const row of effectiveInvoiceSource) {
+        if (selectedCity) {
+          const rowCity = getCity(row);
+          if (rowCity && rowCity.toLowerCase() !== selectedCity.trim().toLowerCase()) continue;
+        }
+        const inv = String((row as any).invoice_number || (row as any).invoice || '').trim();
+        if (inv) invSet.add(inv);
+      }
+      return Array.from(invSet).sort((a, b) => a.localeCompare(b));
+    }
 
     // Find all entity IDs matching selectedName
     const matchingEntityIds = new Set<string>();

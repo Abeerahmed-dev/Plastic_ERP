@@ -53,6 +53,7 @@ export default function InvoicesListPage({ defaultType }: InvoicesListPageProps 
   const PAGE_SIZE = 20;
   const [selectedRoleFilter, setSelectedRoleFilter] = useState<'ALL' | 'ADMIN' | 'CASHIER'>('ALL');
   const [selectedStatus, setSelectedStatus] = useState<string>('All');
+  const [selectedDate, setSelectedDate] = useState<string>('');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [useClassicModal, setUseClassicModal] = useState(false);
   const [isHeldModalOpen, setIsHeldModalOpen] = useState(false);
@@ -256,6 +257,7 @@ export default function InvoicesListPage({ defaultType }: InvoicesListPageProps 
   const handleResetFilters = () => {
     resetFilters();
     setSelectedStatus('All');
+    setSelectedDate('');
     setCurrentPage(1);
   };
 
@@ -338,6 +340,14 @@ export default function InvoicesListPage({ defaultType }: InvoicesListPageProps 
         Number(row.linked_returns_total || 0) > 0;
 
       let matchesStatus = true;
+      if (selectedDate) {
+        const rawD = row.date || row.created_at;
+        const dObj = rawD ? new Date(rawD) : null;
+        const invDateStr = dObj && !Number.isNaN(dObj.getTime())
+          ? `${dObj.getFullYear()}-${String(dObj.getMonth() + 1).padStart(2, '0')}-${String(dObj.getDate()).padStart(2, '0')}`
+          : String(rawD || '').slice(0, 10);
+        if (invDateStr !== selectedDate) return false;
+      }
       if (selectedStatus === 'Returned') {
         matchesStatus = isReturned;
       } else if (selectedStatus === 'Standard') {
@@ -553,6 +563,9 @@ export default function InvoicesListPage({ defaultType }: InvoicesListPageProps 
           statusOptions={['All', 'Standard', 'Returned']}
           showStatus={true}
           statusLabel="Status"
+          showDate={true}
+          selectedDate={selectedDate}
+          onDateChange={(d) => { setSelectedDate(d); setCurrentPage(1); }}
           onReset={handleResetFilters}
           showInvoice={true}
           nameLabel={activeTab === 'pos' ? 'Walk-in / Customer' : 'Customer'}

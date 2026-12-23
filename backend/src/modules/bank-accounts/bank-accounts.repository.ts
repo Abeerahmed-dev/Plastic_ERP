@@ -827,3 +827,263 @@ export async function transferFunds(
   });
 }
 
+export interface CashToBankTransferRecord {
+  id: string;
+  direction: 'CASH_TO_BANK' | 'BANK_TO_CASH';
+  bank_account_id: string;
+  bank_name: string;
+  account_title: string;
+  account_number: string | null;
+  amount: number;
+  transaction_date: string;
+  description: string | null;
+  created_by: string | null;
+  created_by_name: string | null;
+  created_at: string;
+}
+
+export async function listCashToBankTransfers(): Promise<CashToBankTransferRecord[]> {
+  const rows = await db('bank_transactions as bt')
+    .leftJoin('bank_accounts as ba', 'bt.bank_account_id', 'ba.id')
+    .leftJoin('users as u', 'bt.created_by', 'u.id')
+    .where('bt.category', 'INTERNAL_TRANSFER')
+    .whereIn('bt.type', ['DEPOSIT', 'WITHDRAWAL'])
+    .select(
+      'bt.id',
+      'bt.type',
+      'bt.bank_account_id',
+      'ba.bank_name',
+      'ba.account_title',
+      'ba.account_number',
+      'bt.amount',
+      'bt.transaction_date',
+      'bt.description',
+      'bt.created_by',
+      'u.name as created_by_name',
+      'bt.created_at'
+    )
+    .orderBy('bt.transaction_date', 'desc')
+    .orderBy('bt.created_at', 'desc');
+
+  return rows.map((r: any) => ({
+    ...r,
+    direction: r.type === 'WITHDRAWAL' ? 'BANK_TO_CASH' : 'CASH_TO_BANK',
+    amount: parseFloat(r.amount) || 0,
+  }));
+}
+
+async function findMatchingCashTx(trx: any, bankTx: any) {
+  const cashType = bankTx.type === 'WITHDRAWAL' ? 'DEPOSIT' : 'WITHDRAWAL';
+  const candidates = await trx('cash_transactions')
+    .where({
+      category: 'INTERNAL_TRANSFER',
+      type: cashType,
+      amount: bankTx.amount,
+      transaction_date: bankTx.transaction_date,
+    })
+    .orderByRaw('ABS(EXTRACT(EPOCH FROM (created_at - ?::timestamp))) ASC', [bankTx.created_at])
+    .limit(1);
+  return candidates[0] || null;
+}
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+
+export async function updateCashToBankTransfer(
+  id: string,
+  data: {
+    bank_account_id: string;
+    amount: number;
+    transaction_date: string;
+    description?: string;
+    direction?: 'CASH_TO_BANK' | 'BANK_TO_CASH';
+  },
+  _userId?: string
+): Promise<{ success: true; transfer: CashToBankTransferRecord }> {
+  if (!UUID_REGEX.test(id)) {
+    throw new ValidationError('Invalid transfer ID format');
+  }
+  const newAmount = Number(data.amount);
+  if (!Number.isFinite(newAmount) || newAmount <= 0) {
+    throw new ValidationError('Transfer amount must be greater than zero');
+  }
+  if (!data.bank_account_id || !UUID_REGEX.test(data.bank_account_id)) {
+    throw new ValidationError('Valid bank account ID is required');
+  }
+  if (!data.transaction_date || !DATE_REGEX.test(String(data.transaction_date).slice(0, 10))) {
+    throw new ValidationError('Transaction date must be in YYYY-MM-DD format');
+  }
+
+  return db.transaction(async (trx) => {
+    const existingBankTx = await trx('bank_transactions')
+      .where({ id, category: 'INTERNAL_TRANSFER' })
+      .whereIn('type', ['DEPOSIT', 'WITHDRAWAL'])
+      .first();
+    if (!existingBankTx) {
+      throw new NotFoundError('Cash/Bank transfer not found');
+    }
+
+    const oldAmount = parseFloat(existingBankTx.amount) || 0;
+    const oldBankAccountId = existingBankTx.bank_account_id;
+    const newDirection: 'CASH_TO_BANK' | 'BANK_TO_CASH' =
+      data.direction || (existingBankTx.type === 'WITHDRAWAL' ? 'BANK_TO_CASH' : 'CASH_TO_BANK');
+
+    // 1. Reverse old bank effect
+    if (existingBankTx.type === 'DEPOSIT') {
+      await trx('bank_accounts').where({ id: oldBankAccountId }).decrement('current_balance', oldAmount);
+    } else {
+      await trx('bank_accounts').where({ id: oldBankAccountId }).increment('current_balance', oldAmount);
+    }
+
+    // 2. Find & reverse old cash transaction
+    const matchingCashTx = await findMatchingCashTx(trx, existingBankTx);
+    if (matchingCashTx) {
+      await trx('cash_transactions').where({ id: matchingCashTx.id }).del();
+    }
+
+    // 3. Validate new bank account
+    const destBank = await trx('bank_accounts').where({ id: data.bank_account_id }).first();
+    if (!destBank) {
+      throw new NotFoundError('Bank account not found');
+    }
+
+    // 4. Validate liquidity after reversal
+    if (newDirection === 'CASH_TO_BANK') {
+      const cashBalance = await getCashDrawerBalance(trx);
+      if (cashBalance < newAmount) {
+        throw new InsufficientLiquidityError(
+          `Insufficient cash in drawer. Available: Rs. ${cashBalance.toLocaleString()}, Required: Rs. ${newAmount.toLocaleString()}`
+        );
+      }
+    } else {
+      const bankBal = parseFloat(destBank.current_balance) || 0;
+      if (bankBal < newAmount) {
+        throw new InsufficientLiquidityError(
+          `Insufficient bank balance. Available: Rs. ${bankBal.toLocaleString()}, Required: Rs. ${newAmount.toLocaleString()}`
+        );
+      }
+    }
+
+    const cleanNote =
+      data.description?.trim() ||
+      (newDirection === 'CASH_TO_BANK'
+        ? 'Internal Transfer from Cash Drawer'
+        : 'Internal Transfer to Cash Drawer');
+
+    // 5. Apply new bank & cash effects
+    if (newDirection === 'CASH_TO_BANK') {
+      await trx('bank_accounts').where({ id: data.bank_account_id }).increment('current_balance', newAmount);
+      await trx('bank_transactions')
+        .where({ id })
+        .update({
+          type: 'DEPOSIT',
+          bank_account_id: data.bank_account_id,
+          amount: newAmount,
+          transaction_date: data.transaction_date,
+          description: cleanNote,
+        });
+      await trx('cash_transactions').insert({
+        type: 'WITHDRAWAL',
+        amount: newAmount,
+        description:
+          data.description?.trim() ||
+          `Internal Transfer to ${destBank.bank_name} (${destBank.account_title})`,
+        transaction_date: data.transaction_date,
+        category: 'INTERNAL_TRANSFER',
+        source: 'INTERNAL_TRANSFER',
+        created_by: existingBankTx.created_by,
+      });
+    } else {
+      await trx('bank_accounts').where({ id: data.bank_account_id }).decrement('current_balance', newAmount);
+      await trx('bank_transactions')
+        .where({ id })
+        .update({
+          type: 'WITHDRAWAL',
+          bank_account_id: data.bank_account_id,
+          amount: newAmount,
+          transaction_date: data.transaction_date,
+          description: cleanNote,
+        });
+      await trx('cash_transactions').insert({
+        type: 'DEPOSIT',
+        amount: newAmount,
+        description:
+          data.description?.trim() ||
+          `Internal Transfer from ${destBank.bank_name} (${destBank.account_title})`,
+        transaction_date: data.transaction_date,
+        category: 'INTERNAL_TRANSFER',
+        source: 'INTERNAL_TRANSFER',
+        created_by: existingBankTx.created_by,
+      });
+    }
+
+    const updated = await trx('bank_transactions as bt')
+      .leftJoin('bank_accounts as ba', 'bt.bank_account_id', 'ba.id')
+      .leftJoin('users as u', 'bt.created_by', 'u.id')
+      .where('bt.id', id)
+      .select(
+        'bt.id',
+        'bt.type',
+        'bt.bank_account_id',
+        'ba.bank_name',
+        'ba.account_title',
+        'ba.account_number',
+        'bt.amount',
+        'bt.transaction_date',
+        'bt.description',
+        'bt.created_by',
+        'u.name as created_by_name',
+        'bt.created_at'
+      )
+      .first();
+
+    return {
+      success: true,
+      transfer: {
+        ...updated,
+        direction: updated.type === 'WITHDRAWAL' ? 'BANK_TO_CASH' : 'CASH_TO_BANK',
+        amount: parseFloat(updated.amount) || 0,
+      },
+    };
+  });
+}
+
+export async function deleteCashToBankTransfer(id: string): Promise<{ success: true }> {
+  if (!UUID_REGEX.test(id)) {
+    throw new ValidationError('Invalid transfer ID format');
+  }
+  return db.transaction(async (trx) => {
+    const existingBankTx = await trx('bank_transactions')
+      .where({ id, category: 'INTERNAL_TRANSFER' })
+      .whereIn('type', ['DEPOSIT', 'WITHDRAWAL'])
+      .first();
+    if (!existingBankTx) {
+      throw new NotFoundError('Cash/Bank transfer not found');
+    }
+
+    const oldAmount = parseFloat(existingBankTx.amount) || 0;
+
+    // 1. Reverse bank effect
+    if (existingBankTx.type === 'DEPOSIT') {
+      await trx('bank_accounts')
+        .where({ id: existingBankTx.bank_account_id })
+        .decrement('current_balance', oldAmount);
+    } else {
+      await trx('bank_accounts')
+        .where({ id: existingBankTx.bank_account_id })
+        .increment('current_balance', oldAmount);
+    }
+
+    // 2. Delete matching cash transaction
+    const matchingCashTx = await findMatchingCashTx(trx, existingBankTx);
+    if (matchingCashTx) {
+      await trx('cash_transactions').where({ id: matchingCashTx.id }).del();
+    }
+
+    // 3. Delete bank transaction
+    await trx('bank_transactions').where({ id }).del();
+
+    return { success: true };
+  });
+}
+

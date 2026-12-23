@@ -28,6 +28,9 @@ export interface CascadingFilterBarProps {
   // Configuration
   showInvoice?: boolean;
   showStatus?: boolean;
+  showDate?: boolean;
+  selectedDate?: string;
+  onDateChange?: (date: string) => void;
   cityLabel?: string;
   nameLabel?: string;
   invoiceLabel?: string;
@@ -73,6 +76,9 @@ export function CascadingFilterBar({
   onReset,
   showInvoice = false,
   showStatus = false,
+  showDate = false,
+  selectedDate = '',
+  onDateChange,
   cityLabel = 'City',
   nameLabel = 'Entity / Name',
   invoiceLabel = 'Invoice #',
@@ -87,7 +93,7 @@ export function CascadingFilterBar({
   const invoiceOptions = useMemo(() => normalizeOptions(availableInvoices), [availableInvoices]);
 
   const isNameDisabled = nameOptions.length === 0;
-  const isInvoiceDisabled = !selectedName || invoiceOptions.length === 0;
+  const isInvoiceDisabled = invoiceOptions.length === 0;
 
   const hasStatusFilter = Boolean(selectedStatus && selectedStatus !== 'All');
   const hasActiveFilters = Boolean(selectedCity || selectedName || selectedInvoice || hasStatusFilter);
@@ -142,29 +148,10 @@ export function CascadingFilterBar({
         )}
       </div>
 
-      {/* Horizontal Combobox Grid */}
-      <div className={`grid gap-3 ${gridColsClass}`}>
-        {/* Combobox 1: City (Unrestricted) */}
-        <div className="flex flex-col gap-1 min-w-0">
-          <label className="flex items-center gap-1.5 text-xs font-medium text-slate-600">
-            <MapPin className="h-3.5 w-3.5 text-slate-400" />
-            <span>{cityLabel}</span>
-            {cityOptions.length > 0 && (
-              <span className="text-[10px] text-slate-400 font-mono">({cityOptions.length})</span>
-            )}
-          </label>
-          <SearchableCombobox
-            value={selectedCity || ''}
-            onChange={(val) => onCityChange(val || null)}
-            options={cityOptions}
-            placeholder={cityPlaceholder}
-            disabled={false}
-            className="w-full"
-          />
-        </div>
-
-        {/* Combobox 2: Name (Fed by availableNames, disabled if empty) */}
-        <div className="flex flex-col gap-1 min-w-0">
+      {/* Single-Row Filters: Customer -> City -> Invoice # -> Date -> Status */}
+      <div className="flex flex-wrap lg:flex-nowrap items-end gap-2.5">
+        {/* 1. Customer / Name */}
+        <div className="flex flex-col gap-1 w-full sm:flex-[1.5] min-w-[180px]">
           <label className="flex items-center gap-1.5 text-xs font-medium text-slate-600">
             <User className="h-3.5 w-3.5 text-slate-400" />
             <span>{nameLabel}</span>
@@ -192,9 +179,28 @@ export function CascadingFilterBar({
           />
         </div>
 
-        {/* Combobox 3: Invoice # (Conditionally rendered, disabled if no name selected) */}
+        {/* 2. City */}
+        <div className="flex flex-col gap-1 w-full sm:flex-1 min-w-[150px]">
+          <label className="flex items-center gap-1.5 text-xs font-medium text-slate-600">
+            <MapPin className="h-3.5 w-3.5 text-slate-400" />
+            <span>{cityLabel}</span>
+            {cityOptions.length > 0 && (
+              <span className="text-[10px] text-slate-400 font-mono">({cityOptions.length})</span>
+            )}
+          </label>
+          <SearchableCombobox
+            value={selectedCity || ''}
+            onChange={(val) => onCityChange(val || null)}
+            options={cityOptions}
+            placeholder={cityPlaceholder}
+            disabled={false}
+            className="w-full"
+          />
+        </div>
+
+        {/* 3. Invoice # (Compact) */}
         {showInvoice && (
-          <div className="flex flex-col gap-1 min-w-0">
+          <div className="flex flex-col gap-1 w-full sm:w-[165px] shrink-0">
             <label className="flex items-center gap-1.5 text-xs font-medium text-slate-600">
               <FileText className="h-3.5 w-3.5 text-slate-400" />
               <span>{invoiceLabel}</span>
@@ -207,10 +213,8 @@ export function CascadingFilterBar({
               onChange={(val) => onInvoiceChange && onInvoiceChange(val || null)}
               options={invoiceOptions}
               placeholder={
-                !selectedName
-                  ? 'Select entity first…'
-                  : invoiceOptions.length === 0
-                  ? 'No invoices for entity'
+                invoiceOptions.length === 0
+                  ? 'No invoices available'
                   : invoicePlaceholder
               }
               disabled={isInvoiceDisabled}
@@ -219,9 +223,24 @@ export function CascadingFilterBar({
           </div>
         )}
 
-        {/* Combobox 4 / Status Filter (Conditionally rendered) */}
+        {/* 4. Date (Compact) */}
+        {showDate && (
+          <div className="flex flex-col gap-1 w-full sm:w-[145px] shrink-0">
+            <label className="flex items-center gap-1.5 text-xs font-medium text-slate-600">
+              <span>Date</span>
+            </label>
+            <input
+              type="date"
+              value={selectedDate}
+              onChange={(e) => onDateChange?.(e.target.value)}
+              className="w-full h-10 rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-800 shadow-2xs hover:border-slate-300 focus:border-blue-500 focus:ring-2 focus:ring-blue-100 transition outline-none"
+            />
+          </div>
+        )}
+
+        {/* 5. Status (Compact) */}
         {showStatus && (
-          <div className="flex flex-col gap-1 min-w-0">
+          <div className="flex flex-col gap-1 w-full sm:w-[125px] shrink-0">
             <label className="flex items-center gap-1.5 text-xs font-medium text-slate-600">
               <CheckCircle2 className="h-3.5 w-3.5 text-slate-400" />
               <span>{statusLabel}</span>
@@ -236,7 +255,7 @@ export function CascadingFilterBar({
                 id="status-filter-select"
                 value={selectedStatus || 'All'}
                 onChange={(e) => onStatusChange && onStatusChange(e.target.value)}
-                className="w-full h-10 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800 shadow-2xs hover:border-slate-300 focus:border-blue-500 focus:ring-2 focus:ring-blue-100 transition outline-none cursor-pointer"
+                className="w-full h-10 rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-800 shadow-2xs hover:border-slate-300 focus:border-blue-500 focus:ring-2 focus:ring-blue-100 transition outline-none cursor-pointer"
               >
                 {statusOptions.map((opt) => (
                   <option key={opt} value={opt} className="text-slate-800">

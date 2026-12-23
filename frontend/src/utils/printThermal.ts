@@ -645,6 +645,10 @@ export async function printThermalReceipt(data: ThermalReceiptData) {
             margin: 0 !important;
             padding: 0mm 2mm 6mm 1mm;
             box-sizing: border-box;
+            page-break-inside: auto;
+            break-inside: auto;
+          }
+          tr {
             page-break-inside: avoid;
             break-inside: avoid;
           }
@@ -680,6 +684,10 @@ export async function printThermalReceipt(data: ThermalReceiptData) {
               max-width: 76mm !important;
               -webkit-print-color-adjust: exact !important;
               print-color-adjust: exact !important;
+              page-break-inside: auto !important;
+              break-inside: auto !important;
+            }
+            tr {
               page-break-inside: avoid !important;
               break-inside: avoid !important;
             }
@@ -759,7 +767,7 @@ export async function printThermalReceipt(data: ThermalReceiptData) {
 
   // Page ki exact size set karein (size: auto ki jagah)
   const pageStyle = doc.createElement('style');
-  pageStyle.textContent = `@page { size: 80mm ${heightMm}mm; margin: 0; }`;
+  pageStyle.textContent = `@page { size: 80mm auto; margin: 0; }`;
   doc.head.appendChild(pageStyle);
 
   return new Promise<void>((resolve) => {

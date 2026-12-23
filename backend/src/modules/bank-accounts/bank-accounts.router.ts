@@ -10,6 +10,9 @@ import {
   getBankAccountTransactionsController,
   getCashDrawerBalanceController,
   transferFundsController,
+  listCashToBankTransfersController,
+  updateCashToBankTransferController,
+  deleteCashToBankTransferController,
 } from './bank-accounts.controller';
 
 const router = Router();
@@ -17,6 +20,9 @@ const router = Router();
 router.use(requireAuth);
 
 router.post('/transfer', verifyRole(['OWNER', 'ADMIN', 'ACCOUNTANT', 'CASHIER']), transferFundsController);
+router.get('/cash-to-bank-transfers', verifyRole(['OWNER', 'ADMIN', 'ACCOUNTANT']), listCashToBankTransfersController);
+router.put('/cash-to-bank-transfers/:id', verifyRole(['OWNER', 'ADMIN', 'ACCOUNTANT']), updateCashToBankTransferController);
+router.delete('/cash-to-bank-transfers/:id', verifyRole(['OWNER', 'ADMIN', 'ACCOUNTANT']), deleteCashToBankTransferController);
 router.get('/', listBankAccountsController);
 router.get('/cash-drawer-balance', getCashDrawerBalanceController);
 router.get('/:id/transactions', getBankAccountTransactionsController);

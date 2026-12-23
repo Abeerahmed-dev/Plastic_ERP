@@ -112,9 +112,48 @@ export const CashBookModal: React.FC<CashBookModalProps> = ({ isOpen, onClose })
     }));
   };
 
+  const toLocalDateKey = (d: Date) =>
+    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+  const getLocalBounds = (): { startKey?: string; endKey?: string } => {
+    const now = new Date();
+    if (filter === 'today') {
+      const k = toLocalDateKey(now);
+      return { startKey: k, endKey: k };
+    }
+    if (filter === 'yesterday') {
+      const y = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+      const k = toLocalDateKey(y);
+      return { startKey: k, endKey: k };
+    }
+    if (filter === 'this_month') {
+      const start = new Date(now.getFullYear(), now.getMonth(), 1);
+      const end = new Date(now.getFullYear(), now.getMonth() + 1, 0);
+      return { startKey: toLocalDateKey(start), endKey: toLocalDateKey(end) };
+    }
+    if (filter === 'custom' && customStartDate && customEndDate) {
+      return { startKey: customStartDate, endKey: customEndDate };
+    }
+    return {};
+  };
+
+  const { startKey, endKey } = getLocalBounds();
+
+  const periodEntries = useMemo(() => {
+    if (!startKey || !endKey) return entries;
+    return entries.filter((item) => {
+      const raw = item.created_at || item.date;
+      if (!raw) return false;
+      const d = new Date(raw);
+      if (Number.isNaN(d.getTime())) return false;
+      const itemKey = toLocalDateKey(d);
+      return itemKey >= startKey && itemKey <= endKey;
+    });
+  }, [entries, startKey, endKey]);
+
   // 3-Way Segregated Filtering
   const filteredEntries = useMemo(() => {
-    return entries.filter((item) => {
+    return periodEntries.filter((item) => {
       const isDeposit = item.transaction_type === 'DEPOSIT' || Number(item.cash_in || 0) > 0 || (item.entry_type && item.entry_type.includes('SALE'));
       const isWithdrawal = item.transaction_type === 'WITHDRAWAL' || Number(item.cash_out || 0) > 0 || item.source === 'OUTFLOW';
       const isPos = item.source === 'POS' || item.source_type === 'POS' || (item.entry_type && item.entry_type.includes('POS'));
@@ -125,7 +164,7 @@ export const CashBookModal: React.FC<CashBookModalProps> = ({ isOpen, onClose })
       if (isWithdrawal) return filterOutflows;
       return true;
     });
-  }, [entries, filterPos, filterCust, filterOutflows]);
+  }, [periodEntries, filterPos, filterCust, filterOutflows]);
 
   // Dynamic Cash Flow Stats & Insights
   const stats = useMemo(() => {
@@ -136,7 +175,7 @@ export const CashBookModal: React.FC<CashBookModalProps> = ({ isOpen, onClose })
     let outflowTotal = 0;
     let outflowCount = 0;
 
-    for (const item of entries) {
+    for (const item of periodEntries) {
       const isDeposit = item.transaction_type === 'DEPOSIT' || Number(item.cash_in || 0) > 0 || (item.entry_type && item.entry_type.includes('SALE'));
       const isWithdrawal = item.transaction_type === 'WITHDRAWAL' || Number(item.cash_out || 0) > 0 || item.source === 'OUTFLOW';
       const isPos = item.source === 'POS' || item.source_type === 'POS' || (item.entry_type && item.entry_type.includes('POS'));
@@ -293,7 +332,7 @@ export const CashBookModal: React.FC<CashBookModalProps> = ({ isOpen, onClose })
         </div>
 
         {/* 3-Way Cash Segregation Filters */}
-        <div className="p-3.5 bg-slate-50 border-b border-slate-200 shrink-0 space-y-2.5 dark:bg-[#0F111A] dark:border-[#23283B]">
+        <div className="px-3.5 py-2 bg-slate-50 border-b border-slate-200 shrink-0 space-y-2 dark:bg-[#0F111A] dark:border-[#23283B]">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div className="flex items-center gap-1.5">
               <Layers className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
@@ -348,7 +387,7 @@ export const CashBookModal: React.FC<CashBookModalProps> = ({ isOpen, onClose })
             <button
               type="button"
               onClick={() => setFilterPos((v) => !v)}
-              className={`flex items-center justify-between p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
+              className={`flex items-center justify-between gap-2 p-2 rounded-xl border text-left transition-all cursor-pointer ${
                 filterPos
                   ? 'bg-emerald-50/90 border-emerald-400 ring-2 ring-emerald-500/20 text-emerald-950 shadow-2xs dark:bg-[#092218] dark:border-emerald-400 dark:ring-emerald-500/30 dark:text-white dark:shadow-[0_0_12px_rgba(52,211,153,0.3)]'
                   : 'bg-white border-slate-200 text-slate-400 opacity-60 hover:opacity-100 dark:bg-[#161925] dark:border-[#23283B] dark:text-slate-500'
@@ -369,8 +408,8 @@ export const CashBookModal: React.FC<CashBookModalProps> = ({ isOpen, onClose })
                   <span className="text-[10px] text-slate-500 dark:text-slate-400">Walk-in counter sales</span>
                 </div>
               </div>
-              <div className="text-right">
-                <span className="text-xs font-bold font-mono text-emerald-700 dark:text-emerald-300 block">
+              <div className="text-right shrink-0">
+                <span className="text-xs font-bold font-mono tabular-nums whitespace-nowrap text-emerald-700 dark:text-emerald-300 block">
                   Rs. {stats.posTotal.toLocaleString()}
                 </span>
                 <span className="text-[10px] text-slate-400 dark:text-slate-500">{stats.posCount} entries</span>
@@ -381,7 +420,7 @@ export const CashBookModal: React.FC<CashBookModalProps> = ({ isOpen, onClose })
             <button
               type="button"
               onClick={() => setFilterCust((v) => !v)}
-              className={`flex items-center justify-between p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
+              className={`flex items-center justify-between gap-2 p-2 rounded-xl border text-left transition-all cursor-pointer ${
                 filterCust
                   ? 'bg-blue-50/90 border-blue-400 ring-2 ring-blue-500/20 text-blue-950 shadow-2xs dark:bg-[#0c1b2b] dark:border-sky-400 dark:ring-sky-500/30 dark:text-white dark:shadow-[0_0_12px_rgba(56,189,248,0.3)]'
                   : 'bg-white border-slate-200 text-slate-400 opacity-60 hover:opacity-100 dark:bg-[#161925] dark:border-[#23283B] dark:text-slate-500'
@@ -402,8 +441,8 @@ export const CashBookModal: React.FC<CashBookModalProps> = ({ isOpen, onClose })
                   <span className="text-[10px] text-slate-500 dark:text-slate-400">Ledger payments & deposits</span>
                 </div>
               </div>
-              <div className="text-right">
-                <span className="text-xs font-bold font-mono text-blue-700 dark:text-sky-300 block">
+              <div className="text-right shrink-0">
+                <span className="text-xs font-bold font-mono tabular-nums whitespace-nowrap text-blue-700 dark:text-sky-300 block">
                   Rs. {stats.custTotal.toLocaleString()}
                 </span>
                 <span className="text-[10px] text-slate-400 dark:text-slate-500">{stats.custCount} entries</span>
@@ -414,7 +453,7 @@ export const CashBookModal: React.FC<CashBookModalProps> = ({ isOpen, onClose })
             <button
               type="button"
               onClick={() => setFilterOutflows((v) => !v)}
-              className={`flex items-center justify-between p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
+              className={`flex items-center justify-between gap-2 p-2 rounded-xl border text-left transition-all cursor-pointer ${
                 filterOutflows
                   ? 'bg-rose-50/90 border-rose-400 ring-2 ring-rose-500/20 text-rose-950 shadow-2xs dark:bg-[#25101a] dark:border-pink-500 dark:ring-pink-500/30 dark:text-white dark:shadow-[0_0_12px_rgba(244,114,182,0.3)]'
                   : 'bg-white border-slate-200 text-slate-400 opacity-60 hover:opacity-100 dark:bg-[#161925] dark:border-[#23283B] dark:text-slate-500'

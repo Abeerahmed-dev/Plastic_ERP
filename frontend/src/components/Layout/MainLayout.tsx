@@ -4,7 +4,7 @@ import { settingsService } from '../../services/settings.service';
 import { Outlet, Link, useNavigate, useLocation } from 'react-router-dom';
 import {
   LogOut, Users, Box, FileText, Truck, Tag,
-  ShoppingCart, LayoutDashboard, PieChart, Receipt, Boxes,
+  ShoppingCart, LayoutDashboard, PieChart, Receipt, Boxes, Landmark,
   ChevronDown, ChevronRight, TrendingUp, Menu, X, Settings, ArrowLeftRight,
   Moon, Sun,
 } from 'lucide-react';
@@ -91,6 +91,8 @@ const accountantNavSections: { heading: string; items: NavItem[] }[] = [
       { to: '/products', label: 'Products', icon: Box, permission: null },
       { to: '/categories', label: 'Categories', icon: Tag, permission: null },
       { to: '/expenses', label: 'Expenses', icon: Receipt, permission: null },
+      { to: '/cash-bank', label: 'Cash & Bank', icon: Landmark, permission: null },
+      { to: '/employees', label: 'Staff', icon: Users, permission: null },
       { to: '/stocks', label: 'Stocks', icon: Boxes, permission: null },
     ],
   },

@@ -6,10 +6,15 @@ import {
   Briefcase, Phone, CheckCircle2, Sparkles, BookOpen, ChevronRight,
 } from 'lucide-react';
 import { employeesService } from '../../services/employees.service';
-import { Employee, CreateEmployeeData } from '../../types/employee.types';
+import { Employee, CreateEmployeeData, EmployeeTransactionType } from '../../types/employee.types';
 import { EmployeeFormModal } from './EmployeeFormModal';
+import { EmployeePaymentModal } from './EmployeePaymentModal';
 
-export default function EmployeesListPage() {
+interface EmployeesListPageProps {
+  role?: 'owner' | 'accountant';
+}
+
+export default function EmployeesListPage({ role: _role }: EmployeesListPageProps = {}) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [searchTerm, setSearchTerm] = useState('');
@@ -19,6 +24,8 @@ export default function EmployeesListPage() {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingEmployee, setEditingEmployee] = useState<Employee | null>(null);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
+  const [paymentModalEmployee, setPaymentModalEmployee] = useState<Employee | null>(null);
+  const [paymentModalType, setPaymentModalType] = useState<EmployeeTransactionType>('ADVANCE');
 
   // Query Employees
   const { data: employees = [], isLoading } = useQuery({
@@ -430,6 +437,30 @@ export default function EmployeesListPage() {
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
+                              setPaymentModalEmployee(emp);
+                              setPaymentModalType('ADVANCE');
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200 font-bold text-xs transition active:scale-95 cursor-pointer"
+                            title="Record Advance"
+                          >
+                            <span>Advance</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setPaymentModalEmployee(emp);
+                              setPaymentModalType('PAYMENT');
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 font-bold text-xs transition active:scale-95 cursor-pointer"
+                            title="Pay Monthly Salary"
+                          >
+                            <span>Pay</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
                               navigate(`/employees/${emp.id}`);
                             }}
                             className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 font-bold text-xs shadow-2xs transition active:scale-95 cursor-pointer"
@@ -479,6 +510,29 @@ export default function EmployeesListPage() {
         isSubmitting={createMutation.isPending || updateMutation.isPending}
         initialData={editingEmployee}
       />
+
+      {/* Record Advance / Pay Salary Modal */}
+      {paymentModalEmployee && (
+        <EmployeePaymentModal
+          isOpen={!!paymentModalEmployee}
+          onClose={() => setPaymentModalEmployee(null)}
+          employee={paymentModalEmployee}
+          currentRemaining={Number(
+            paymentModalEmployee.current_month_remaining ??
+              Math.max(
+                0,
+                Number(paymentModalEmployee.salary || 0) -
+                  Number(paymentModalEmployee.current_month_advances || 0) -
+                  Number(paymentModalEmployee.current_month_salary || 0)
+              )
+          )}
+          initialType={paymentModalType}
+          onSuccess={() => {
+            queryClient.invalidateQueries({ queryKey: ['employees'] });
+            setPaymentModalEmployee(null);
+          }}
+        />
+      )}
 
       {/* Delete Confirmation Modal */}
       {deleteConfirmId && (

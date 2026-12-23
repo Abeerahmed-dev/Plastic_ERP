@@ -17,6 +17,7 @@ import PurchasesListPage from './pages/Purchases/PurchasesListPage';
 import PaymentsListPage from './pages/Payments/PaymentsListPage';
 import SupplierPaymentsListPage from './pages/Payments/SupplierPaymentsListPage';
 import ExpensesListPage from './pages/Expenses/ExpensesListPage';
+import { CashBankPage } from './pages/CashBank/CashBankPage';
 import ExchangePage from './pages/Exchange/ExchangePage';
 import FinancialReports from './pages/FinancialReports';
 import IncomeStatementPage from './pages/Reports/IncomeStatementPage';
@@ -66,8 +67,8 @@ function App() {
           <Route element={<MainLayout />}>
             <Route path="/dashboard" element={(isCashier || isAccountant) ? <Navigate to={defaultRoute} replace /> : <Dashboard />} />
             <Route path="/users" element={(isCashier || isAccountant) ? <Navigate to={defaultRoute} replace /> : <Navigate to="/settings?tab=employees" replace />} />
-            <Route path="/employees" element={(isCashier || isAccountant) ? <Navigate to={defaultRoute} replace /> : <EmployeesListPage />} />
-            <Route path="/employees/:id" element={(isCashier || isAccountant) ? <Navigate to={defaultRoute} replace /> : <EmployeeDetailPage />} />
+            <Route path="/employees" element={isCashier ? <Navigate to={defaultRoute} replace /> : <EmployeesListPage role={isAccountant ? 'accountant' : 'owner'} />} />
+            <Route path="/employees/:id" element={isCashier ? <Navigate to={defaultRoute} replace /> : <EmployeeDetailPage />} />
             <Route path="/settings" element={(isCashier || isAccountant) ? <Navigate to={defaultRoute} replace /> : <SettingsPage />} />
             <Route path="/products" element={isCashier ? <Navigate to="/pos" replace /> : <ProductsListPage />} />
             <Route path="/categories" element={isCashier ? <Navigate to="/pos" replace /> : <CategoriesPage />} />
@@ -98,6 +99,7 @@ function App() {
             <Route path="/payments" element={(isCashier || isAccountant) ? <Navigate to={defaultRoute} replace /> : <PaymentsListPage />} />
             <Route path="/customer-payments" element={(isCashier || isAccountant) ? <Navigate to={defaultRoute} replace /> : <PaymentsListPage />} />
             <Route path="/supplier-payments" element={(isCashier || isAccountant) ? <Navigate to={defaultRoute} replace /> : <SupplierPaymentsListPage />} />
+            <Route path="/cash-bank" element={<CashBankPage />} />
             <Route path="/expenses" element={isCashier ? <Navigate to="/pos" replace /> : <ExpensesListPage />} />
             <Route path="/pos" element={isAccountant ? <Navigate to="/customers" replace /> : <POSPage />} />
             <Route path="/stock" element={<Navigate to="/stocks" replace />} />

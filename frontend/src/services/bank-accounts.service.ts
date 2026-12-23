@@ -71,5 +71,46 @@ export const bankAccountsService = {
     const response = await api.post('/bank-accounts/transfer', data);
     return response.data.data;
   },
+
+  listCashToBankTransfers: async (): Promise<CashToBankTransfer[]> => {
+    const response = await api.get('/bank-accounts/cash-to-bank-transfers');
+    return response.data.data;
+  },
+
+  updateCashToBankTransfer: async (
+    id: string,
+    data: {
+      bank_account_id: string;
+      amount: number;
+      transaction_date: string;
+      description?: string;
+      direction?: 'CASH_TO_BANK' | 'BANK_TO_CASH';
+    }
+  ): Promise<{ success: boolean; transfer: CashToBankTransfer }> => {
+    const response = await api.put(`/bank-accounts/cash-to-bank-transfers/${id}`, data);
+    return response.data.data;
+  },
+
+  deleteCashToBankTransfer: async (id: string): Promise<{ success: boolean }> => {
+    const response = await api.delete(`/bank-accounts/cash-to-bank-transfers/${id}`);
+    return response.data.data;
+  },
 };
+
+export type { BankAccount };
+
+export interface CashToBankTransfer {
+  id: string;
+  direction: 'CASH_TO_BANK' | 'BANK_TO_CASH';
+  bank_account_id: string;
+  bank_name: string;
+  account_title: string;
+  account_number: string | null;
+  amount: number;
+  transaction_date: string;
+  description: string | null;
+  created_by: string | null;
+  created_by_name: string | null;
+  created_at: string;
+}
 

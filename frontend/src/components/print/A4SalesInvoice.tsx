@@ -1,6 +1,5 @@
 import React from 'react';
 import { CheckCircle2, RotateCcw, AlertCircle } from 'lucide-react';
-import sabirLogo from '../../assets/sabirlogo.png';
 import { getUrduProductName, getUrduText } from '../../utils/bilingual';
 import { computeUnitTotals, getLineItemUnitLabel, isPcsUnit } from '../../utils/productUnit';
 import { isContraPaymentMethod, resolveContraCounterparty } from '../../utils/contraFormatters';
@@ -100,15 +99,30 @@ export const A4SalesInvoice: React.FC<A4SalesInvoiceProps> = ({ data }) => {
         : childReturns.reduce((acc: number, cn: any) => acc + Math.abs(Number(cn.total_amount || 0)), 0)
   );
 
-  const netFinalInvoiceTotal = round2(
-    data.net_final_total !== undefined
-      ? Number(data.net_final_total)
-      : Math.max(0, originalGrandTotal - totalReturnedAmount)
-  );
+  const netFinalInvoiceTotal = Math.max(0, round2(originalGrandTotal - totalReturnedAmount));
+  const balanceDue = Math.max(0, round2(netFinalInvoiceTotal - paidAmount));
 
-  const balanceDue = data.balance_due !== undefined
-    ? Number(data.balance_due)
-    : round2(netFinalInvoiceTotal - paidAmount);
+  // Build per-product and per-size returned qty and amount lookup from childReturns (no return reference number)
+  const returnedByProductName: Record<string, { qty: number; amount: number }> = {};
+  const returnedByNameSize: Record<string, number> = {};
+  for (const cn of childReturns) {
+    const cnItems: any[] = cn.items || cn.order_details || [];
+    for (const ri of cnItems) {
+      const rQty = Math.abs(Number(ri.quantity || 0));
+      if (rQty <= 0) continue;
+      const rName = String(ri.product_name || ri.name || 'Item').trim().toLowerCase();
+      const rSize = String(ri.size || ri.variant_size || 'Std').trim().toLowerCase();
+      const rRate = Math.abs(Number(ri.unit_price ?? ri.price ?? 0));
+      const rAmount = Math.abs(Number(ri.total_price ?? ri.total ?? round2(rQty * rRate)));
+      if (!returnedByProductName[rName]) {
+        returnedByProductName[rName] = { qty: 0, amount: 0 };
+      }
+      returnedByProductName[rName].qty = round2(returnedByProductName[rName].qty + rQty);
+      returnedByProductName[rName].amount = round2(returnedByProductName[rName].amount + rAmount);
+      const sizeKey = `${rName}::${rSize}`;
+      returnedByNameSize[sizeKey] = round2((returnedByNameSize[sizeKey] || 0) + rQty);
+    }
+  }
 
   const isDuplicate = Boolean(
     data.isDuplicate ||
@@ -166,14 +180,17 @@ export const A4SalesInvoice: React.FC<A4SalesInvoiceProps> = ({ data }) => {
     }
 
     const key = `${baseName.trim().toLowerCase()}__${isPcsUnit(item.base_unit || item.selected_unit || item.unit) ? 'PCS' : 'KG'}`;
-    const qty = Number(item.quantity ?? item.qty ?? 0);
+    const origQty = Number(item.quantity ?? item.qty ?? 0);
+    const sizeReturnKey = `${baseName.trim().toLowerCase()}::${(sizePart || 'Std').trim().toLowerCase()}`;
+    const retForSize = returnedByNameSize[sizeReturnKey] || 0;
+    const qty = Math.max(0, round2(origQty - retForSize));
     const unit = getLineItemUnitLabel(item);
     const bagWeight = Number(item.bag_weight_kg || item.category_bag_weight_kg || item.product?.bag_weight_kg || 25);
     if (!isPcsUnit(unit) && bagWeight > 0) {
       totalBagsRaw += qty / bagWeight;
     }
     const unitPrice = Number(item.unit_price ?? item.price ?? 0);
-    const totalPrice = Number(item.total_price ?? item.total ?? qty * unitPrice);
+    const totalPrice = round2(qty * unitPrice);
     const code = item.product_code || item.code || item.product?.code || '';
 
     const urduBase = getUrduProductName(baseName, item.name_urdu || item.product_name_urdu, item.category);
@@ -302,25 +319,32 @@ export const A4SalesInvoice: React.FC<A4SalesInvoiceProps> = ({ data }) => {
       className="w-full max-w-[210mm] mx-auto bg-white text-black p-6 font-sans box-border print:w-full print:max-w-none print:p-2 print:m-0 break-inside-avoid page-break-inside-avoid"
       style={{ backgroundColor: '#ffffff', color: '#000000', colorScheme: 'light' }}
     >
-      {/* ── Top Header Brand matching POS Slip (Logo, Title, Address Box, Two-Tone Banner) ── */}
+      {/* ── Top Header Brand matching POS Slip (Title, Address Box, Two-Tone Banner) ── */}
       <div className="text-center mb-3">
-        {/* SPS Logo */}
-        <img
-          src={sabirLogo}
-          alt="SPS"
-          className="h-16 w-auto object-contain mx-auto mb-1"
-        />
-
         {/* Store Title */}
         <h1 className="text-2xl font-black text-black uppercase tracking-wider leading-tight" style={{ fontFamily: "'Arial Black', Arial, sans-serif" }}>
           SABIR PLASTIC STORE
         </h1>
 
         {/* Address & Phone Numbers Border Box */}
-        <div className="border border-black rounded-md py-1 px-4 my-2 text-center max-w-sm mx-auto box-border">
+        <div className="border border-black rounded-md py-1 px-4 my-2 text-center max-w-md mx-auto box-border">
           <div className="text-xs font-bold text-black leading-tight">Tower Market, Hyderabad</div>
-          <div className="text-[11px] font-bold text-black leading-tight mt-0.5 tracking-tight">
-            022-2612107 | 0333-2396918 | 0333-2696653
+          <div className="text-[11px] font-bold text-black leading-tight mt-0.5 tracking-tight inline-flex items-center justify-center flex-wrap gap-x-1.5">
+            <span>022-2612107</span>
+            <span>|</span>
+            <span className="inline-flex items-center gap-0.5">
+              <svg viewBox="0 0 24 24" className="w-3 h-3 shrink-0 text-black" fill="currentColor" aria-label="WhatsApp">
+                <path d="M12.031 2c-5.516 0-9.969 4.453-9.969 9.969 0 1.766.469 3.484 1.344 5l-1.406 5.156 5.281-1.375c1.469.797 3.109 1.219 4.75 1.219 5.516 0 9.969-4.453 9.969-9.969S17.547 2 12.031 2zm5.813 14.125c-.25.703-1.438 1.344-2 1.422-.531.078-1.203.109-1.938-.125-.453-.141-1.031-.328-1.766-.641-3.094-1.344-5.109-4.469-5.266-4.672-.156-.203-1.266-1.688-1.266-3.219s.797-2.281 1.078-2.594c.281-.313.609-.391.813-.391.203 0 .406 0 .594.016.188.016.438-.078.688.516.25.609.859 2.094.938 2.25.078.156.125.344.031.547-.094.203-.156.328-.313.5-.156.172-.328.391-.469.531-.156.156-.328.328-.141.641.188.313.844 1.391 1.813 2.25 1.25 1.109 2.297 1.453 2.609 1.609.313.156.5.125.688-.078.188-.203.797-.922 1.016-1.234.219-.313.422-.266.719-.156.297.109 1.875.891 2.188 1.047.313.156.516.234.594.359.078.125.078.734-.172 1.438z" />
+              </svg>
+              <span>0333-2396918</span>
+            </span>
+            <span>|</span>
+            <span className="inline-flex items-center gap-0.5">
+              <svg viewBox="0 0 24 24" className="w-3 h-3 shrink-0 text-black" fill="currentColor" aria-label="WhatsApp">
+                <path d="M12.031 2c-5.516 0-9.969 4.453-9.969 9.969 0 1.766.469 3.484 1.344 5l-1.406 5.156 5.281-1.375c1.469.797 3.109 1.219 4.75 1.219 5.516 0 9.969-4.453 9.969-9.969S17.547 2 12.031 2zm5.813 14.125c-.25.703-1.438 1.344-2 1.422-.531.078-1.203.109-1.938-.125-.453-.141-1.031-.328-1.766-.641-3.094-1.344-5.109-4.469-5.266-4.672-.156-.203-1.266-1.688-1.266-3.219s.797-2.281 1.078-2.594c.281-.313.609-.391.813-.391.203 0 .406 0 .594.016.188.016.438-.078.688.516.25.609.859 2.094.938 2.25.078.156.125.344.031.547-.094.203-.156.328-.313.5-.156.172-.328.391-.469.531-.156.156-.328.328-.141.641.188.313.844 1.391 1.813 2.25 1.25 1.109 2.297 1.453 2.609 1.609.313.156.5.125.688-.078.188-.203.797-.922 1.016-1.234.219-.313.422-.266.719-.156.297.109 1.875.891 2.188 1.047.313.156.516.234.594.359.078.125.078.734-.172 1.438z" />
+              </svg>
+              <span>0333-2696653</span>
+            </span>
           </div>
         </div>
 
@@ -472,6 +496,15 @@ export const A4SalesInvoice: React.FC<A4SalesInvoiceProps> = ({ data }) => {
                     {group.urduBase}
                   </div>
                 )}
+                {(() => {
+                  const ret = returnedByProductName[group.baseName.trim().toLowerCase()];
+                  if (!ret || ret.qty <= 0) return null;
+                  return (
+                    <div className="mt-0.5 text-[10px] font-bold text-black whitespace-nowrap">
+                      Returned: {formatNumber(ret.qty)} {group.unit} — - Rs. {formatDecimal(ret.amount)}
+                    </div>
+                  );
+                })()}
               </td>
 
               {/* Sizes and Quantities side-by-side fraction boxes (strictly on one single line) */}
@@ -549,7 +582,7 @@ export const A4SalesInvoice: React.FC<A4SalesInvoiceProps> = ({ data }) => {
               </td>
               <td className="py-2 px-2"></td>
               <td className="py-2 px-2 text-right font-mono font-black whitespace-nowrap">
-                Rs. {formatDecimal(subtotal)}
+                Rs. {formatDecimal(round2(groupedItems.reduce((acc, g) => acc + g.totalPrice, 0)))}
               </td>
             </tr>
           )}
@@ -569,7 +602,7 @@ export const A4SalesInvoice: React.FC<A4SalesInvoiceProps> = ({ data }) => {
               </td>
               <td className="py-2 px-2"></td>
               <td className="py-2 px-2 text-right font-mono font-black whitespace-nowrap">
-                {hasKgItems ? '' : `Rs. ${formatDecimal(subtotal)}`}
+                {hasKgItems ? '' : `Rs. ${formatDecimal(round2(groupedItems.reduce((acc, g) => acc + g.totalPrice, 0)))}`}
               </td>
             </tr>
           )}
@@ -585,10 +618,21 @@ export const A4SalesInvoice: React.FC<A4SalesInvoiceProps> = ({ data }) => {
               <span className="font-mono font-bold">{formattedTotalBags}</span>
             </div>
           )}
-          <div className="flex justify-between text-slate-700">
-            <span className="font-semibold">Gross Subtotal:</span>
-            <span className="font-mono font-bold">Rs. {formatDecimal(subtotal)}</span>
-          </div>
+          {(() => {
+            const hasReturns = childReturns.length > 0 && totalReturnedAmount > 0;
+            const previousBalance = round2(
+              subtotal - discount + (isPurchase ? cartageBadana : deliveryCharge)
+            );
+            const netItemsSubtotal = round2(groupedItems.reduce((acc, g) => acc + g.totalPrice, 0));
+            return (
+              <div className="flex justify-between text-slate-700">
+                <span className="font-semibold">{hasReturns ? 'Previous Balance:' : 'Gross Subtotal:'}</span>
+                <span className="font-mono font-bold">
+                  Rs. {formatDecimal(hasReturns ? previousBalance : netItemsSubtotal)}
+                </span>
+              </div>
+            );
+          })()}
 
           {discount > 0 && (
             <div className="flex justify-between text-rose-700 font-semibold">
@@ -599,7 +643,7 @@ export const A4SalesInvoice: React.FC<A4SalesInvoiceProps> = ({ data }) => {
 
           {!isPurchase && deliveryCharge > 0 && (
             <div className="flex justify-between text-blue-700 font-semibold">
-              <span>Delivery / Freight:</span>
+              <span>Delivery/Bardana:</span>
               <span className="font-mono font-bold">+ Rs. {formatDecimal(deliveryCharge)}</span>
             </div>
           )}
@@ -620,15 +664,33 @@ export const A4SalesInvoice: React.FC<A4SalesInvoiceProps> = ({ data }) => {
             </>
           )}
 
-          <div className="border-t-2 border-black pt-1.5 flex justify-between font-black text-sm text-black">
-            <span>NET PAYABLE:</span>
-            <span className="font-mono text-base">Rs. {formatDecimal(netFinalInvoiceTotal)}</span>
-          </div>
+          {(() => {
+            const netItemsSubtotal = round2(groupedItems.reduce((acc, g) => acc + g.totalPrice, 0));
+            const netPayableDisplay = Math.max(0, round2(
+              netItemsSubtotal - discount + (isPurchase ? cartageBadana : deliveryCharge)
+            ));
+            const balanceDueDisplay = Math.max(0, round2(netPayableDisplay - paidAmount));
+            return (
+              <>
+                <div className="border-t-2 border-black pt-1.5 flex justify-between font-black text-sm text-black">
+                  <span>NET PAYABLE:</span>
+                  <span className="font-mono text-base">Rs. {formatDecimal(netPayableDisplay)}</span>
+                </div>
 
-          <div className="flex justify-between text-slate-800 pt-0.5">
-            <span className="font-semibold">Amount Paid:</span>
-            <span className="font-mono font-bold">Rs. {formatDecimal(paidAmount)}</span>
-          </div>
+                <div className="flex justify-between text-slate-800 pt-0.5">
+                  <span className="font-semibold">Amount Paid:</span>
+                  <span className="font-mono font-bold">Rs. {formatDecimal(paidAmount)}</span>
+                </div>
+
+                <div className="border-t border-dashed border-slate-400 pt-1 flex justify-between font-bold text-xs">
+                  <span className="text-slate-700">Balance Due:</span>
+                  <span className={`font-mono font-black ${balanceDueDisplay > 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
+                    Rs. {formatDecimal(balanceDueDisplay)}
+                  </span>
+                </div>
+              </>
+            );
+          })()}
 
           {isContraPaymentMethod(invoice.payment_method) && (() => {
             const { label } = resolveContraCounterparty(invoice, isPurchase ? 'supplier' : 'customer');
@@ -648,21 +710,6 @@ export const A4SalesInvoice: React.FC<A4SalesInvoiceProps> = ({ data }) => {
               </div>
             );
           })()}
-
-          <div className="border-t border-dashed border-black pt-1.5 flex justify-between font-bold text-xs">
-            <span>Balance Due:</span>
-            {balanceDue <= 0 || statusUpper === 'PAID' ? (
-              <span className="font-mono font-black text-emerald-700">Rs. 0.00 (Fully Settled)</span>
-            ) : balanceDue < 0 ? (
-              <span className="font-mono font-black text-amber-700">
-                -Rs. {formatDecimal(Math.abs(balanceDue))} (Overpaid)
-              </span>
-            ) : (
-              <span className="font-mono font-black text-rose-700">
-                Rs. {formatDecimal(balanceDue)}
-              </span>
-            )}
-          </div>
         </div>
       </div>
 
@@ -677,11 +724,6 @@ export const A4SalesInvoice: React.FC<A4SalesInvoiceProps> = ({ data }) => {
               نوٹ: مال نہ ملنے کی صورت میں 15 دن میں رابطہ کریں اس کے بعد کمپنی ذمہ دار نہیں ہوگی۔ شکریہ
             </p>
           </div>
-
-          {/* Software Manufacturer Credits */}
-          <p className="text-[10px] text-black font-semibold mt-1">
-            *software manufactured by PENTACORE SOLUTION | ph no 0335-3392443 / 0333-8200344*
-          </p>
         </div>
       )}
     </div>
