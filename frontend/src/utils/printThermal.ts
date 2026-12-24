@@ -1,6 +1,7 @@
-import sabirLogoThermal from '../assets/sabirlogo_thermal.png';
 import { getUrduProductName, getUrduText } from './bilingual';
 import { computeUnitTotals, getLineItemUnitLabel } from './productUnit';
+
+const WHATSAPP_ICON_SVG = `<svg viewBox="0 0 24 24" width="10" height="10" style="display: inline-block; vertical-align: middle; flex-shrink: 0;" fill="#000000" aria-label="WhatsApp"><path d="M12.031 2c-5.516 0-9.969 4.453-9.969 9.969 0 1.766.469 3.484 1.344 5l-1.406 5.156 5.281-1.375c1.469.797 3.109 1.219 4.75 1.219 5.516 0 9.969-4.453 9.969-9.969S17.547 2 12.031 2zm5.813 14.125c-.25.703-1.438 1.344-2 1.422-.531.078-1.203.109-1.938-.125-.453-.141-1.031-.328-1.766-.641-3.094-1.344-5.109-4.469-5.266-4.672-.156-.203-1.266-1.688-1.266-3.219s.797-2.281 1.078-2.594c.281-.313.609-.391.813-.391.203 0 .406 0 .594.016.188.016.438-.078.688.516.25.609.859 2.094.938 2.25.078.156.125.344.031.547-.094.203-.156.328-.313.5-.156.172-.328.391-.469.531-.156.156-.328.328-.141.641.188.313.844 1.391 1.813 2.25 1.25 1.109 2.297 1.453 2.609 1.609.313.156.5.125.688-.078.188-.203.797-.922 1.016-1.234.219-.313.422-.266.719-.156.297.109 1.875.891 2.188 1.047.313.156.516.234.594.359.078.125.078.734-.172 1.438z" /></svg>`;
 
 export interface ThermalReceiptData {
   invoice: any;
@@ -322,16 +323,19 @@ export async function printThermalReceipt(data: ThermalReceiptData) {
 
   const renderSlipSection = (asDuplicate: boolean) => `
     <div class="single-slip" style="width: 100%;">
-      <!-- Logo & Header -->
+      <!-- Header -->
       <div class="text-center" style="margin-bottom: 3px;">
-        <img src="${sabirLogoThermal}" alt="Logo" style="height: 38px; max-width: 140px; object-fit: contain; margin-bottom: 2px;" />
         <h1 style="font-size: 15px; font-weight: 900; letter-spacing: 0.5px; text-transform: uppercase; margin-bottom: 3px; font-family: 'Arial Black', Arial, sans-serif;">SABIR PLASTIC STORE</h1>
         
         <!-- Address & Phones Box -->
         <div style="border: 1.5px solid #000; border-radius: 4px; padding: 3px 2px; margin-bottom: 4px; text-align: center; box-sizing: border-box;">
           <div style="font-size: 10.5px; font-weight: bold; color: #000; line-height: 1.2;">Tower Market, Hyderabad</div>
-          <div style="font-size: 9.2px; font-weight: bold; color: #000; line-height: 1.25; margin-top: 1.5px; letter-spacing: -0.1px;">
-            022-2612107 | 0333-2396918 | 0333-2696653
+          <div style="font-size: 8.8px; font-weight: bold; color: #000; line-height: 1.25; margin-top: 1.5px; letter-spacing: -0.15px; display: inline-flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 3px;">
+            <span>022-2612107</span>
+            <span>|</span>
+            <span style="display: inline-flex; align-items: center; gap: 2px;">${WHATSAPP_ICON_SVG}<span>0333-2396918</span></span>
+            <span>|</span>
+            <span style="display: inline-flex; align-items: center; gap: 2px;">${WHATSAPP_ICON_SVG}<span>0333-2696653</span></span>
           </div>
         </div>
 
@@ -413,8 +417,6 @@ export async function printThermalReceipt(data: ThermalReceiptData) {
         </thead>
         <tbody>
           ${itemsHtml}
-        </tbody>
-        <tfoot>
           ${(hasKgItems || !hasPcsItems) ? `
             <tr style="border-top: 1px dashed #000; font-weight: bold; font-size: 11.5px;">
               <td style="padding: 3px 1px; width: 48%; text-align: left;">Total Weight:</td>
@@ -431,7 +433,7 @@ export async function printThermalReceipt(data: ThermalReceiptData) {
               <td style="padding: 3px 3px 3px 1px; width: 17%;"></td>
             </tr>
           ` : ''}
-        </tfoot>
+        </tbody>
       </table>
 
       ${returnedItemsHtml}
@@ -645,8 +647,8 @@ export async function printThermalReceipt(data: ThermalReceiptData) {
             margin: 0 !important;
             padding: 0mm 2mm 6mm 1mm;
             box-sizing: border-box;
-            page-break-inside: auto;
-            break-inside: auto;
+            page-break-inside: avoid;
+            break-inside: avoid;
           }
           tr {
             page-break-inside: avoid;
@@ -684,8 +686,8 @@ export async function printThermalReceipt(data: ThermalReceiptData) {
               max-width: 76mm !important;
               -webkit-print-color-adjust: exact !important;
               print-color-adjust: exact !important;
-              page-break-inside: auto !important;
-              break-inside: auto !important;
+              page-break-inside: avoid !important;
+              break-inside: avoid !important;
             }
             tr {
               page-break-inside: avoid !important;
@@ -754,20 +756,26 @@ export async function printThermalReceipt(data: ThermalReceiptData) {
   const slipPages = doc.querySelectorAll('.slip-page');
   let heightMm = 0;
   if (slipPages.length > 1) {
-    const heights = Array.from(slipPages).map((el) => Math.ceil((el as HTMLElement).getBoundingClientRect().height || 0));
+    const heights = Array.from(slipPages).map((el) => {
+      const htmlEl = el as HTMLElement;
+      return Math.ceil(Math.max(htmlEl.getBoundingClientRect().height || 0, htmlEl.scrollHeight || 0));
+    });
     const maxHeightPx = Math.max(300, ...heights);
-    heightMm = Math.ceil((maxHeightPx * 25.4) / 96) + 4; // 4mm safety
+    heightMm = Math.ceil((maxHeightPx * 25.4) / 96) + 8; // 8mm safety
     iframe.style.height = `${maxHeightPx}px`;
   } else {
     const container = doc.querySelector('.receipt-container') as HTMLElement | null;
-    const heightPx = Math.max(300, Math.ceil(container?.getBoundingClientRect().height || 0));
-    heightMm = Math.ceil((heightPx * 25.4) / 96) + 4; // 4mm safety
+    const heightPx = Math.max(
+      300,
+      Math.ceil(Math.max(container?.getBoundingClientRect().height || 0, container?.scrollHeight || 0))
+    );
+    heightMm = Math.ceil((heightPx * 25.4) / 96) + 8; // 8mm safety
     iframe.style.height = `${heightPx}px`;
   }
 
-  // Page ki exact size set karein (size: auto ki jagah)
+  // Page ki exact measured height set karein taake thermal slip beech se cut na ho
   const pageStyle = doc.createElement('style');
-  pageStyle.textContent = `@page { size: 80mm auto; margin: 0; }`;
+  pageStyle.textContent = `@page { size: 80mm ${heightMm}mm; margin: 0 !important; }`;
   doc.head.appendChild(pageStyle);
 
   return new Promise<void>((resolve) => {

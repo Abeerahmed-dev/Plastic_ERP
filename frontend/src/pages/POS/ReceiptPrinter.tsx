@@ -1,6 +1,5 @@
 import { forwardRef } from 'react';
 import { createPortal } from 'react-dom';
-import sabirLogoThermal from '../../assets/sabirlogo_thermal.png';
 import { getUrduProductName } from '../../utils/bilingual';
 import {
   formatReceiptAmount2,
@@ -126,15 +125,26 @@ export const ReceiptPrinter = forwardRef<HTMLDivElement, ReceiptProps>(
 
         {/* Header Branding */}
         <div className="text-center mb-1 flex flex-col items-center justify-center">
-          <img src={sabirLogoThermal} alt="Sabir Plastic" className="h-10 w-auto object-contain mb-0.5" />
           <h1 className="font-black text-sm tracking-wide uppercase mb-1">SABIR PLASTIC STORE</h1>
 
           {/* Address & Phones Box */}
           <div className="w-full border-2 border-black rounded-sm py-0.5 px-1 mb-1 text-center">
             <p className="text-[9.5px] font-bold text-black leading-tight">Tower Market, Hyderabad</p>
-            <p className="text-[8px] font-bold text-black leading-tight tracking-tight mt-0.5">
-              022-2612107 | 0333-2396918 | 0333-2696653
-            </p>
+            <div className="text-[8px] font-bold text-black leading-tight tracking-tight mt-0.5 inline-flex items-center justify-center flex-wrap gap-x-1">
+              <span>022-2612107</span>
+              <span>|</span>
+              {['0333-2396918', '0333-2696653'].map((num, idx) => (
+                <span key={num} className="inline-flex items-center gap-1">
+                  {idx > 0 && <span>|</span>}
+                  <span className="inline-flex items-center gap-0.5">
+                    <svg viewBox="0 0 24 24" className="w-2.5 h-2.5 shrink-0 text-black" fill="currentColor" aria-label="WhatsApp">
+                      <path d="M12.031 2c-5.516 0-9.969 4.453-9.969 9.969 0 1.766.469 3.484 1.344 5l-1.406 5.156 5.281-1.375c1.469.797 3.109 1.219 4.75 1.219 5.516 0 9.969-4.453 9.969-9.969S17.547 2 12.031 2zm5.813 14.125c-.25.703-1.438 1.344-2 1.422-.531.078-1.203.109-1.938-.125-.453-.141-1.031-.328-1.766-.641-3.094-1.344-5.109-4.469-5.266-4.672-.156-.203-1.266-1.688-1.266-3.219s.797-2.281 1.078-2.594c.281-.313.609-.391.813-.391.203 0 .406 0 .594.016.188.016.438-.078.688.516.25.609.859 2.094.938 2.25.078.156.125.344.031.547-.094.203-.156.328-.313.5-.156.172-.328.391-.469.531-.156.156-.328.328-.141.641.188.313.844 1.391 1.813 2.25 1.25 1.109 2.297 1.453 2.609 1.609.313.156.5.125.688-.078.188-.203.797-.922 1.016-1.234.219-.313.422-.266.719-.156.297.109 1.875.891 2.188 1.047.313.156.516.234.594.359.078.125.078.734-.172 1.438z" />
+                    </svg>
+                    <span>{num}</span>
+                  </span>
+                </span>
+              ))}
+            </div>
           </div>
 
           {/* Sale Bill / Original Bar (SVG ensures 100% solid black background with crisp white text) */}

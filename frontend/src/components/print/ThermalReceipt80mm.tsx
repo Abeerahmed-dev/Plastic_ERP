@@ -1,5 +1,4 @@
 import React from 'react';
-import sabirLogo from '../../assets/sabirlogo.png';
 import { getUrduProductName, getUrduText } from '../../utils/bilingual';
 import { computeUnitTotals, getLineItemUnitLabel } from '../../utils/productUnit';
 import { isContraPaymentMethod, resolveContraCounterparty } from '../../utils/contraFormatters';
@@ -118,13 +117,8 @@ export const ThermalReceipt80mm: React.FC<ThermalReceiptProps> = ({ data }) => {
       style={{ backgroundColor: '#ffffff', color: '#000000', colorScheme: 'light' }}
     >
       <div className="p-3">
-        {/* Logo & Header */}
+        {/* Header */}
         <div className="text-center mb-2 flex flex-col items-center justify-center">
-          <img
-            src={sabirLogo}
-            alt="SPS"
-            className="h-12 w-auto object-contain mx-auto mb-1"
-          />
           <h1 className="font-bold text-base tracking-wide uppercase leading-tight">
             SABIR PLASTIC
           </h1>
