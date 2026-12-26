@@ -333,9 +333,9 @@ export async function printThermalReceipt(data: ThermalReceiptData) {
           <div style="font-size: 8.8px; font-weight: bold; color: #000; line-height: 1.25; margin-top: 1.5px; letter-spacing: -0.15px; display: inline-flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 3px;">
             <span>022-2612107</span>
             <span>|</span>
-            <span style="display: inline-flex; align-items: center; gap: 2px;">${WHATSAPP_ICON_SVG}<span>0333-2396918</span></span>
+            <span style="display: inline-flex; align-items: center; gap: 2px;">${WHATSAPP_ICON_SVG}<span>0333-0395916</span></span>
             <span>|</span>
-            <span style="display: inline-flex; align-items: center; gap: 2px;">${WHATSAPP_ICON_SVG}<span>0333-2696653</span></span>
+            <span style="display: inline-flex; align-items: center; gap: 2px;">${WHATSAPP_ICON_SVG}<span>0333-0696653</span></span>
           </div>
         </div>
 

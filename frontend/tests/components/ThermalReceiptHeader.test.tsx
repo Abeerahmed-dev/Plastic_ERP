@@ -2,6 +2,7 @@ import { render, screen, within } from '@testing-library/react';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { ReceiptPrinter } from '../../src/pages/POS/ReceiptPrinter';
 import { ThermalReceipt80mm } from '../../src/components/print/ThermalReceipt80mm';
+import { A4SalesInvoice } from '../../src/components/print/A4SalesInvoice';
 import { printThermalReceipt } from '../../src/utils/printThermal';
 
 describe('POS Thermal Slip Header (No SPS Logo + WhatsApp Icons)', () => {
@@ -39,8 +40,8 @@ describe('POS Thermal Slip Header (No SPS Logo + WhatsApp Icons)', () => {
 
     const whatsappIcons = within(receiptEl).getAllByLabelText('WhatsApp');
     expect(whatsappIcons).toHaveLength(2);
-    expect(whatsappIcons[0].closest('span')?.parentElement).toHaveTextContent('0333-2396918');
-    expect(whatsappIcons[1].closest('span')?.parentElement).toHaveTextContent('0333-2696653');
+    expect(whatsappIcons[0].closest('span')?.parentElement).toHaveTextContent('0333-0395916');
+    expect(whatsappIcons[1].closest('span')?.parentElement).toHaveTextContent('0333-0696653');
 
     const landlineSpan = within(receiptEl).getByText('022-2612107');
     expect(landlineSpan.querySelector('[aria-label="WhatsApp"]')).toBeNull();
@@ -81,8 +82,8 @@ describe('POS Thermal Slip Header (No SPS Logo + WhatsApp Icons)', () => {
 
     const whatsappIcons = doc.querySelectorAll('svg[aria-label="WhatsApp"]');
     expect(whatsappIcons).toHaveLength(2);
-    expect(whatsappIcons[0].parentElement?.textContent?.trim()).toBe('0333-2396918');
-    expect(whatsappIcons[1].parentElement?.textContent?.trim()).toBe('0333-2696653');
+    expect(whatsappIcons[0].parentElement?.textContent?.trim()).toBe('0333-0395916');
+    expect(whatsappIcons[1].parentElement?.textContent?.trim()).toBe('0333-0696653');
 
     const spans = Array.from(doc.querySelectorAll('span'));
     const landline = spans.find((s) => s.textContent?.trim() === '022-2612107');
@@ -94,5 +95,14 @@ describe('POS Thermal Slip Header (No SPS Logo + WhatsApp Icons)', () => {
     expect(lastStyle).toMatch(/@page\s*\{\s*size:\s*80mm\s+\d+mm;\s*margin:\s*0\s*!important;\s*\}/);
     expect(lastStyle).not.toContain('80mm auto');
     expect(doc.querySelector('tfoot')).toBeNull();
+  });
+
+  it('renders updated WhatsApp numbers with icons in A4SalesInvoice', () => {
+    render(<A4SalesInvoice data={{ ...sampleInvoice, type: 'sales' }} />);
+    const whatsappIcons = screen.getAllByLabelText('WhatsApp');
+    expect(whatsappIcons).toHaveLength(2);
+    expect(whatsappIcons[0].closest('span')).toHaveTextContent('0333-0395916');
+    expect(whatsappIcons[1].closest('span')).toHaveTextContent('0333-0696653');
+    expect(screen.getByText('022-2612107')).toBeInTheDocument();
   });
 });

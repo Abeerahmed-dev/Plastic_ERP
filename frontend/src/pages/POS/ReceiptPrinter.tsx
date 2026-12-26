@@ -133,7 +133,7 @@ export const ReceiptPrinter = forwardRef<HTMLDivElement, ReceiptProps>(
             <div className="text-[8px] font-bold text-black leading-tight tracking-tight mt-0.5 inline-flex items-center justify-center flex-wrap gap-x-1">
               <span>022-2612107</span>
               <span>|</span>
-              {['0333-2396918', '0333-2696653'].map((num, idx) => (
+              {['0333-0395916', '0333-0696653'].map((num, idx) => (
                 <span key={num} className="inline-flex items-center gap-1">
                   {idx > 0 && <span>|</span>}
                   <span className="inline-flex items-center gap-0.5">
