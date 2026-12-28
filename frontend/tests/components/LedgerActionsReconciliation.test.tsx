@@ -296,4 +296,77 @@ describe('Ledger Actions column, Edit/Delete modals, and Offline Reconciliation'
     const recalculated = recalculateLedgerRunningBalances(updatedSupplierRows, 'supplier');
     expect(recalculated[recalculated.length - 1].balance).toBe(300000);
   });
+
+  it('displays customer ledger rows newest-first (latest on top) while keeping closing balance accurate', () => {
+    const chronologicalCustomerStatement: StatementEntry[] = [
+      {
+        id: 'sinv-1',
+        source_id: 'sinv-1',
+        date: '2026-11-25T00:00:00.000Z',
+        type: 'INVOICE',
+        reference_no: 'INV-00021',
+        reference: 'INV-00021',
+        debit: 2,
+        credit: 0,
+        running_balance: 2,
+        balance: 2,
+      },
+      {
+        id: 'sinv-2',
+        source_id: 'sinv-2',
+        date: '2026-11-25T00:00:00.000Z',
+        type: 'INVOICE',
+        reference_no: 'INV-00022',
+        reference: 'INV-00022',
+        debit: 2,
+        credit: 0,
+        running_balance: 4,
+        balance: 4,
+      },
+      {
+        id: 'sinv-3',
+        source_id: 'sinv-3',
+        date: '2026-12-28T00:00:00.000Z',
+        type: 'INVOICE',
+        reference_no: 'INV-00678',
+        reference: 'INV-00678',
+        debit: 5000,
+        credit: 0,
+        running_balance: 5004,
+        balance: 5004,
+      },
+    ];
+
+    renderWithQuery(
+      <StatementOfAccount
+        data={chronologicalCustomerStatement}
+        entityType="customer"
+        entityId="cust-8"
+        entityName="ABDUL AHAD DARO"
+      />
+    );
+
+    const rows = screen.getAllByRole('row').slice(1); // skip header row
+    expect(rows[0]).toHaveTextContent('INV-00678');
+    expect(rows[1]).toHaveTextContent('INV-00022');
+    expect(rows[2]).toHaveTextContent('INV-00021');
+    expect(screen.getByText(/Rs\. 5,004 Dr/)).toBeInTheDocument();
+  });
+
+  it('displays supplier ledger rows newest-first (latest on top) while keeping closing balance accurate', () => {
+    renderWithQuery(
+      <StatementOfAccount
+        data={sampleSupplierStatement}
+        entityType="supplier"
+        entityId="sup-1"
+        entityName="JHANGIR AUTOS"
+      />
+    );
+
+    const rows = screen.getAllByRole('row').slice(1); // skip header row
+    expect(rows[0]).toHaveTextContent('PAY-OUT-00005');
+    expect(rows[1]).toHaveTextContent('PUR-00001');
+    expect(rows[2]).toHaveTextContent('OPENING-PAY');
+    expect(screen.getByText(/Rs\. 150,000 Dr/)).toBeInTheDocument();
+  });
 });

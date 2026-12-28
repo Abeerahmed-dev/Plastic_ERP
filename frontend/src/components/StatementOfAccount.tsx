@@ -205,9 +205,9 @@ export const StatementOfAccount: React.FC<StatementOfAccountProps> = ({
     };
   }, [transactions]);
 
-  // Filter transactions
+  // Filter transactions and display newest first while keeping chronological running_balance
   const filteredTransactions = useMemo(() => {
-    return transactions.filter((t) => {
+    const filtered = transactions.filter((t) => {
       if (typeFilter !== 'ALL') {
         if (typeFilter === 'INVOICE' && t.type !== 'INVOICE') return false;
         if (typeFilter === 'PAYMENT' && t.type !== 'PAYMENT') return false;
@@ -227,6 +227,7 @@ export const StatementOfAccount: React.FC<StatementOfAccountProps> = ({
       }
       return true;
     });
+    return [...filtered].reverse();
   }, [transactions, typeFilter, searchQuery]);
 
   const handlePrint = () => {
