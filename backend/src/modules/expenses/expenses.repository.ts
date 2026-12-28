@@ -422,7 +422,7 @@ export async function findOutstandingExpenses(category?: string) {
 }
 
 export async function findExpenses(query: ExpenseQuery = {}) {
-  const { startDate: sDateObj, endDate: eDateObj } = parseDateFilter(query.startDate, query.endDate);
+  const { startDateStr, endDateStr } = parseDateFilter(query.startDate, query.endDate);
   const hasPaidAmount = await db.schema.hasColumn('expenses', 'paid_amount');
   const hasPurchaseId = await db.schema.hasColumn('expenses', 'purchase_id');
   const hasStatus = await db.schema.hasColumn('expenses', 'status');
@@ -462,11 +462,11 @@ export async function findExpenses(query: ExpenseQuery = {}) {
 
   builder = builder.orderBy('e.expense_date', 'desc').orderBy('e.created_at', 'desc');
 
-  if (sDateObj) {
-    builder = builder.whereRaw('COALESCE(e.expense_date, e.created_at::date) >= ?', [sDateObj]);
+  if (startDateStr) {
+    builder = builder.whereRaw('COALESCE(e.expense_date, e.created_at::date) >= ?', [startDateStr]);
   }
-  if (eDateObj) {
-    builder = builder.whereRaw('COALESCE(e.expense_date, e.created_at::date) <= ?', [eDateObj]);
+  if (endDateStr) {
+    builder = builder.whereRaw('COALESCE(e.expense_date, e.created_at::date) <= ?', [endDateStr]);
   }
   if (query.category && query.category !== 'All') {
     builder = builder.where('e.category', query.category);

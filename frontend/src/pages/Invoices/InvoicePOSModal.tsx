@@ -5,6 +5,7 @@ import {
   Banknote,
   Clock,
   CreditCard,
+  Eye,
   Layers,
   Loader2,
   PauseCircle,
@@ -54,6 +55,7 @@ import {
 } from '../../utils/querySync';
 import { erpSyncBus } from '../../utils/erpSyncBus';
 import { computeUnitTotals, getProductUnit, isWholeNumberQty } from '../../utils/productUnit';
+import { A4InvoicePreviewModal, prepareInvoiceForPrint } from '../../components/print';
 
 interface SplitPaymentRow {
   payment_account_id: string;
@@ -91,7 +93,6 @@ export const InvoicePOSModal = ({
   onSuccess,
   initialHeldData,
   onHeldDataConsumed,
-  onSwitchToClassic,
 }: InvoicePOSModalProps) => {
   const qc = useQueryClient();
   const { user } = useAuthStore();
@@ -133,6 +134,7 @@ export const InvoicePOSModal = ({
   const wasOpenRef = useRef<boolean>(false);
   const lastConsumedHeldIdRef = useRef<string | null>(null);
   const [isMultipleSizeOpen, setIsMultipleSizeOpen] = useState(false);
+  const [isPreviewOpen, setIsPreviewOpen] = useState(false);
 
   const { data: customersResponse } = useQuery({
     queryKey: ['customers', 'all-for-invoice-form'],
@@ -286,6 +288,109 @@ export const InvoicePOSModal = ({
 
   const isCartValid =
     cart.length > 0 && cart.every((it) => Number(it.quantity) > 0 && Number(it.unit_price) >= 0);
+
+  const previewInvoiceData = useMemo(() => {
+    if (!isPreviewOpen) return null;
+    const resolvedSupplier = selectedSupplierId
+      ? suppliers.find((s: any) => s.id === selectedSupplierId)
+      : undefined;
+    const resolvedPaidAmount = isCashCustomer
+      ? total
+      : Math.min(total, applyAdvance ? round2(Number(advanceAppliedAmount || 0)) : 0);
+    const resolvedBalanceDue = Math.max(0, round2(total - resolvedPaidAmount));
+    const resolvedStatus =
+      resolvedBalanceDue <= 0 && total > 0
+        ? 'PAID'
+        : resolvedPaidAmount > 0
+          ? 'PARTIAL'
+          : 'UNPAID';
+
+    return prepareInvoiceForPrint(
+      {
+        invoice_number: 'PREVIEW',
+        date: invoiceDate || getLocalDateString(),
+        created_by_name: user?.name || 'admin',
+        customer_id: selectedCustomerId || undefined,
+        customer_name: selectedCustomer?.name,
+        customer_code: selectedCustomer?.code,
+        customer_phone: selectedCustomer?.phone,
+        customer_city: selectedCustomer?.city,
+        walk_in_customer_name:
+          isCashCustomer && !selectedCustomerId.trim()
+            ? effectiveWalkIn || 'Walk-In Customer'
+            : undefined,
+        transport: transport.trim() || undefined,
+        notes: notes.trim() || undefined,
+        subtotal,
+        discount: discountNum,
+        delivery_charge: deliveryChargeNum,
+        slip_charges: slipChargesNum,
+        total_amount: total,
+        paid_amount: resolvedPaidAmount,
+        status: resolvedStatus,
+        payment_method: isCashCustomer
+          ? isSplitPayment
+            ? 'SPLIT'
+            : paymentAccountId === 'CASH_DRAWER'
+              ? 'CASH'
+              : paymentAccountId === 'DIRECT_TO_SUPPLIER'
+                ? 'DIRECT_TO_SUPPLIER'
+                : 'BANK_TRANSFER'
+          : 'CREDIT',
+        supplier_id:
+          isCashCustomer && !isSplitPayment && paymentAccountId === 'DIRECT_TO_SUPPLIER'
+            ? selectedSupplierId
+            : null,
+        supplier_name: resolvedSupplier?.name,
+        supplier_city: resolvedSupplier?.city,
+        counterparty_name: resolvedSupplier?.name,
+        counterparty_city: resolvedSupplier?.city,
+        items: cart.map((i) => {
+          const qty = Number(i.quantity || 0);
+          const rate = round2(Number(i.unit_price || 0));
+          const lineTotal =
+            i.total !== undefined && i.total !== ''
+              ? round2(Number(i.total))
+              : round2(qty * rate);
+          return {
+            product_id: i.product_id,
+            product_name: i.name,
+            name_urdu: i.name_urdu,
+            size: i.size,
+            size_variant: i.size,
+            quantity: qty,
+            selected_unit: i.unit,
+            unit_price: rate,
+            total_price: lineTotal,
+          };
+        }),
+      },
+      products
+    );
+  }, [
+    isPreviewOpen,
+    selectedSupplierId,
+    suppliers,
+    isCashCustomer,
+    total,
+    applyAdvance,
+    advanceAppliedAmount,
+    invoiceDate,
+    user?.name,
+    selectedCustomerId,
+    selectedCustomer,
+    effectiveWalkIn,
+    transport,
+    notes,
+    subtotal,
+    discountNum,
+    deliveryChargeNum,
+    slipChargesNum,
+    isSplitPayment,
+    paymentAccountId,
+    cart,
+    products,
+  ]);
 
   const focusField = (id: string, select = false) => {
     setTimeout(() => {
@@ -1177,7 +1282,7 @@ export const InvoicePOSModal = ({
   useEffect(() => {
     if (!isOpen) return;
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
-      if (isSupplierPickerOpen || isHeldModalOpen || Boolean(pendingResumeOrder)) return;
+      if (isSupplierPickerOpen || isHeldModalOpen || isPreviewOpen || Boolean(pendingResumeOrder)) return;
 
       // Save & Print Invoice: Ctrl+Enter or F9
       if ((e.ctrlKey && e.key === 'Enter' && !e.shiftKey) || e.key === 'F9') {
@@ -1279,6 +1384,7 @@ export const InvoicePOSModal = ({
     isOpen,
     isSupplierPickerOpen,
     isHeldModalOpen,
+    isPreviewOpen,
     mutation.isPending,
     isHolding,
     isCartValid,
@@ -1379,18 +1485,17 @@ export const InvoicePOSModal = ({
             </button>
           </div>
 
-          {/* Right: Classic Form toggle + Close */}
+          {/* Right: Live A4 Preview + Close */}
           <div className="flex items-center gap-2 shrink-0">
-            {onSwitchToClassic && (
-              <button
-                type="button"
-                onClick={onSwitchToClassic}
-                className="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition cursor-pointer"
-                title="Switch back to classic table form layout"
-              >
-                Classic Form
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => setIsPreviewOpen(true)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition cursor-pointer"
+              title="Preview A4 invoice to check remaining page space"
+            >
+              <Eye className="w-3.5 h-3.5 text-sky-400" />
+              <span>Preview</span>
+            </button>
             <button
               type="button"
               onClick={onClose}
@@ -2223,6 +2328,14 @@ export const InvoicePOSModal = ({
         products={products}
         mode="SALE"
         onConfirm={handleMultipleSizeConfirm}
+      />
+
+      {/* Live A4 Invoice Preview Modal */}
+      <A4InvoicePreviewModal
+        isOpen={isPreviewOpen}
+        onClose={() => setIsPreviewOpen(false)}
+        invoiceData={previewInvoiceData}
+        copyMode={printCopyMode}
       />
     </div>
   );

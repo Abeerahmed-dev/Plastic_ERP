@@ -15,8 +15,11 @@ import {
   Sparkles,
   TrendingDown,
   TrendingUp,
+  FileDown,
 } from 'lucide-react';
+import { toast } from 'sonner';
 import api from '../../services/api';
+import { downloadCashInflowOutflowPdf, CashPdfEntryInput } from '../../utils/cashLedgerPdf';
 
 interface CashBookModalProps {
   isOpen: boolean;
@@ -236,6 +239,72 @@ export const CashBookModal: React.FC<CashBookModalProps> = ({ isOpen, onClose })
 
   const periodLabel = filter === 'today' ? 'today' : filter === 'yesterday' ? 'yesterday' : 'this period';
 
+  const handleDownloadPdf = () => {
+    if (filter === 'custom' && (!customStartDate || !customEndDate)) {
+      toast.error('Please select both start and end dates first.');
+      return;
+    }
+
+    const periodTitleMap: Record<FilterType, string> = {
+      today: 'Today',
+      yesterday: 'Yesterday',
+      this_month: 'This Month',
+      custom: 'Custom Range',
+      all: 'All-Time History',
+    };
+
+    const dateRangeLabel =
+      startKey && endKey
+        ? startKey === endKey
+          ? startKey
+          : `${startKey} to ${endKey}`
+        : '';
+
+    const fileSuffix =
+      startKey && endKey
+        ? startKey === endKey
+          ? startKey
+          : `${startKey}_to_${endKey}`
+        : 'all-time';
+
+    const pdfEntries: CashPdfEntryInput[] = filteredEntries.map((item) => {
+      const isDeposit =
+        item.transaction_type === 'DEPOSIT' ||
+        Number(item.cash_in || 0) > 0 ||
+        (Boolean(item.entry_type) && item.entry_type.includes('SALE'));
+
+      const rawDate = item.created_at || item.date;
+      const parsedDate = rawDate ? new Date(rawDate) : null;
+      const dateLabel =
+        typeof rawDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(rawDate)
+          ? rawDate
+          : parsedDate && !Number.isNaN(parsedDate.getTime())
+            ? toLocalDateKey(parsedDate)
+            : String(rawDate || '').slice(0, 10) || '-';
+
+      const amount = isDeposit
+        ? Number(item.cash_in || item.amount || 0)
+        : Number(item.cash_out || item.amount || 0);
+
+      return {
+        date: dateLabel,
+        direction: isDeposit ? 'INFLOW' : 'OUTFLOW',
+        description: item.description || (isDeposit ? 'Cash Inflow' : 'Cash Outflow'),
+        amount: Math.round(Math.abs(amount) * 100) / 100,
+      };
+    });
+
+    downloadCashInflowOutflowPdf({
+      periodTitle: periodTitleMap[filter],
+      dateRangeLabel,
+      totalInflow: stats.filteredInflow,
+      totalOutflow: stats.filteredOutflow,
+      netCashFlow: stats.netFilteredTotal,
+      entries: pdfEntries,
+      fileName: `cash-inflow-outflow-${fileSuffix}.pdf`,
+    });
+  };
+
   // Dynamic Owner Insight Text
   const getOwnerInsight = () => {
     if (filterPos && !filterCust && !filterOutflows) {
@@ -256,38 +325,51 @@ export const CashBookModal: React.FC<CashBookModalProps> = ({ isOpen, onClose })
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-200">
-      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-4xl overflow-hidden border border-slate-200 flex flex-col max-h-[88vh] dark:bg-[#121520] dark:border-[#23283B]">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-3 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-200">
+      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-5xl overflow-hidden border border-slate-200 flex flex-col h-[92vh] max-h-[94vh] dark:bg-[#121520] dark:border-[#23283B]">
         {/* Header */}
-        <div className="p-5 bg-gradient-to-r from-emerald-600 to-teal-700 text-white flex items-center justify-between shrink-0 dark:from-[#092218] dark:to-[#0c2e22] dark:border-b dark:border-emerald-500/30">
-          <div className="flex items-center gap-3">
-            <div className="p-2 bg-white/10 rounded-xl dark:bg-emerald-950/60 dark:border dark:border-emerald-500/40">
-              <DollarSign className="w-6 h-6 text-white dark:text-emerald-400" />
+        <div className="px-4 py-2.5 bg-gradient-to-r from-emerald-600 to-teal-700 text-white flex items-center justify-between shrink-0 dark:from-[#092218] dark:to-[#0c2e22] dark:border-b dark:border-emerald-500/30">
+          <div className="flex items-center gap-2.5">
+            <div className="p-1.5 bg-white/10 rounded-lg dark:bg-emerald-950/60 dark:border dark:border-emerald-500/40">
+              <DollarSign className="w-5 h-5 text-white dark:text-emerald-400" />
             </div>
             <div>
-              <h2 className="text-xl font-bold leading-tight">Cash Drawer Audit Ledger</h2>
-              <p className="text-xs text-emerald-100 dark:text-emerald-300/80 font-medium">
+              <h2 className="text-base sm:text-lg font-bold leading-tight">Cash Drawer Audit Ledger</h2>
+              <p className="text-[11px] text-emerald-100 dark:text-emerald-300/80 font-medium leading-tight">
                 Audit of physical cash sales, customer payments & outflows
               </p>
             </div>
           </div>
-          <button
-            onClick={onClose}
-            className="p-1.5 text-white/80 hover:text-white hover:bg-white/10 dark:hover:bg-slate-800 rounded-xl transition-colors cursor-pointer"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleDownloadPdf}
+              disabled={isLoading}
+              title="Download Cash Inflow & Outflow PDF"
+              aria-label="Download Cash Inflow & Outflow PDF"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-white border border-white/25 text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
+            >
+              <FileDown className="w-3.5 h-3.5" />
+              <span>PDF</span>
+            </button>
+            <button
+              onClick={onClose}
+              className="p-1 text-white/80 hover:text-white hover:bg-white/10 dark:hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
         {/* Period Selector Bar */}
-        <div className="p-3 bg-emerald-50/80 border-b border-emerald-100 flex flex-wrap items-center justify-between gap-3 shrink-0 dark:bg-[#0c181f] dark:border-[#23283B]">
+        <div className="px-3.5 py-2 bg-emerald-50/80 border-b border-emerald-100 flex flex-wrap items-center justify-between gap-2 shrink-0 dark:bg-[#0c181f] dark:border-[#23283B]">
           <div className="flex flex-wrap items-center gap-2">
-            <Calendar className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+            <Calendar className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
             <span className="text-xs font-bold text-emerald-900 dark:text-emerald-300">Period:</span>
             <select
               value={filter}
               onChange={(e) => setFilter(e.target.value as FilterType)}
-              className="text-xs bg-white border border-emerald-300 rounded-lg px-3 py-1.5 font-bold text-emerald-900 focus:outline-none cursor-pointer dark:bg-[#161925] dark:border-[#2D3349] dark:text-white"
+              className="text-xs bg-white border border-emerald-300 rounded-lg px-2.5 py-1 font-bold text-emerald-900 focus:outline-none cursor-pointer dark:bg-[#161925] dark:border-[#2D3349] dark:text-white"
             >
               <option value="today">Today (Shift Audit)</option>
               <option value="yesterday">Yesterday</option>
@@ -297,7 +379,7 @@ export const CashBookModal: React.FC<CashBookModalProps> = ({ isOpen, onClose })
             </select>
 
             {filter === 'custom' && (
-              <div className="flex items-center gap-2 ml-2">
+              <div className="flex items-center gap-1.5 ml-1">
                 <input
                   type="date"
                   value={customStartDate}
@@ -315,36 +397,36 @@ export const CashBookModal: React.FC<CashBookModalProps> = ({ isOpen, onClose })
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
-            <span className="px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-900 border border-emerald-300 font-mono text-xs flex items-center gap-1 dark:bg-[#092218] dark:border-emerald-500/60 dark:text-emerald-300">
-              <TrendingUp className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
+            <span className="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-900 border border-emerald-300 font-mono flex items-center gap-1 dark:bg-[#092218] dark:border-emerald-500/60 dark:text-emerald-300">
+              <TrendingUp className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
               Inflow: Rs. {stats.filteredInflow.toLocaleString()}
             </span>
-            <span className="px-2.5 py-1 rounded-lg bg-rose-100 text-rose-900 border border-rose-300 font-mono text-xs flex items-center gap-1 dark:bg-[#25101a] dark:border-rose-500/60 dark:text-rose-300">
-              <TrendingDown className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
+            <span className="px-2 py-0.5 rounded-md bg-rose-100 text-rose-900 border border-rose-300 font-mono flex items-center gap-1 dark:bg-[#25101a] dark:border-rose-500/60 dark:text-rose-300">
+              <TrendingDown className="w-3 h-3 text-rose-600 dark:text-rose-400" />
               Outflow: Rs. {stats.filteredOutflow.toLocaleString()}
             </span>
-            <span className="px-3 py-1 rounded-lg bg-slate-900 text-white font-mono text-xs flex items-center gap-1.5 shadow-xs dark:bg-[#161925] dark:border dark:border-[#2D3349]">
-              <DollarSign className="w-3.5 h-3.5 text-emerald-400" />
+            <span className="px-2.5 py-0.5 rounded-md bg-slate-900 text-white font-mono flex items-center gap-1 shadow-xs dark:bg-[#161925] dark:border dark:border-[#2D3349]">
+              <DollarSign className="w-3 h-3 text-emerald-400" />
               Net Drawer: Rs. {stats.netFilteredTotal.toLocaleString()}
             </span>
           </div>
         </div>
 
         {/* 3-Way Cash Segregation Filters */}
-        <div className="px-3.5 py-2 bg-slate-50 border-b border-slate-200 shrink-0 space-y-2 dark:bg-[#0F111A] dark:border-[#23283B]">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        <div className="px-3.5 py-1.5 bg-slate-50 border-b border-slate-200 shrink-0 space-y-1.5 dark:bg-[#0F111A] dark:border-[#23283B]">
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
             <div className="flex items-center gap-1.5">
-              <Layers className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
-              <span className="text-xs font-bold text-slate-800 dark:text-slate-200 uppercase tracking-wide">
+              <Layers className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+              <span className="text-[11px] font-bold text-slate-800 dark:text-slate-200 uppercase tracking-wide">
                 Cash Segregation Filters:
               </span>
             </div>
 
-            <div className="flex items-center gap-1.5 flex-wrap">
+            <div className="flex items-center gap-1 flex-wrap">
               <button
                 onClick={() => selectOnly('POS')}
-                className={`text-[11px] font-bold px-2.5 py-1 rounded-lg border transition cursor-pointer ${
+                className={`text-[10px] font-bold px-2 py-0.5 rounded-md border transition cursor-pointer ${
                   filterPos && !filterCust && !filterOutflows
                     ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs dark:bg-emerald-600 dark:border-emerald-500'
                     : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100 dark:bg-[#161925] dark:text-slate-300 dark:border-[#23283B] hover:dark:bg-[#1e2337]'
@@ -354,7 +436,7 @@ export const CashBookModal: React.FC<CashBookModalProps> = ({ isOpen, onClose })
               </button>
               <button
                 onClick={() => selectOnly('CUST')}
-                className={`text-[11px] font-bold px-2.5 py-1 rounded-lg border transition cursor-pointer ${
+                className={`text-[10px] font-bold px-2 py-0.5 rounded-md border transition cursor-pointer ${
                   !filterPos && filterCust && !filterOutflows
                     ? 'bg-blue-600 text-white border-blue-600 shadow-xs dark:bg-blue-600 dark:border-blue-500'
                     : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100 dark:bg-[#161925] dark:text-slate-300 dark:border-[#23283B] hover:dark:bg-[#1e2337]'
@@ -364,7 +446,7 @@ export const CashBookModal: React.FC<CashBookModalProps> = ({ isOpen, onClose })
               </button>
               <button
                 onClick={() => selectOnly('OUTFLOW')}
-                className={`text-[11px] font-bold px-2.5 py-1 rounded-lg border transition cursor-pointer ${
+                className={`text-[10px] font-bold px-2 py-0.5 rounded-md border transition cursor-pointer ${
                   !filterPos && !filterCust && filterOutflows
                     ? 'bg-rose-600 text-white border-rose-600 shadow-xs dark:bg-rose-600 dark:border-rose-500'
                     : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100 dark:bg-[#161925] dark:text-slate-300 dark:border-[#23283B] hover:dark:bg-[#1e2337]'
@@ -374,45 +456,40 @@ export const CashBookModal: React.FC<CashBookModalProps> = ({ isOpen, onClose })
               </button>
               <button
                 onClick={selectAll}
-                className="text-[11px] font-semibold text-slate-500 hover:text-slate-800 px-2 py-1 rounded-md hover:bg-slate-200 transition cursor-pointer dark:text-slate-400 hover:dark:text-white hover:dark:bg-[#1e2337]"
+                className="text-[10px] font-semibold text-slate-500 hover:text-slate-800 px-1.5 py-0.5 rounded hover:bg-slate-200 transition cursor-pointer dark:text-slate-400 hover:dark:text-white hover:dark:bg-[#1e2337]"
               >
                 Reset
               </button>
             </div>
           </div>
 
-          {/* 3 Explicit Toggle Checkboxes */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          {/* 3 Compact Toggle Checkboxes */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
             {/* Filter 1: Inflow: POS */}
             <button
               type="button"
               onClick={() => setFilterPos((v) => !v)}
-              className={`flex items-center justify-between gap-2 p-2 rounded-xl border text-left transition-all cursor-pointer ${
+              className={`flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg border text-left transition-all cursor-pointer ${
                 filterPos
-                  ? 'bg-emerald-50/90 border-emerald-400 ring-2 ring-emerald-500/20 text-emerald-950 shadow-2xs dark:bg-[#092218] dark:border-emerald-400 dark:ring-emerald-500/30 dark:text-white dark:shadow-[0_0_12px_rgba(52,211,153,0.3)]'
+                  ? 'bg-emerald-50/90 border-emerald-400 ring-1 ring-emerald-500/20 text-emerald-950 dark:bg-[#092218] dark:border-emerald-400 dark:ring-emerald-500/30 dark:text-white'
                   : 'bg-white border-slate-200 text-slate-400 opacity-60 hover:opacity-100 dark:bg-[#161925] dark:border-[#23283B] dark:text-slate-500'
               }`}
             >
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5 min-w-0">
                 <input
                   type="checkbox"
                   checked={filterPos}
                   onChange={() => {}}
-                  className="w-4 h-4 text-emerald-600 rounded-md border-slate-300 pointer-events-none"
+                  className="w-3.5 h-3.5 text-emerald-600 rounded border-slate-300 pointer-events-none shrink-0"
                 />
-                <div>
-                  <span className="text-xs font-bold flex items-center gap-1">
-                    <ShoppingBag className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                    Inflow: POS
-                  </span>
-                  <span className="text-[10px] text-slate-500 dark:text-slate-400">Walk-in counter sales</span>
-                </div>
+                <ShoppingBag className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span className="text-[11px] font-bold truncate">Inflow: POS</span>
               </div>
-              <div className="text-right shrink-0">
-                <span className="text-xs font-bold font-mono tabular-nums whitespace-nowrap text-emerald-700 dark:text-emerald-300 block">
+              <div className="text-right shrink-0 flex items-center gap-1.5">
+                <span className="text-[11px] font-bold font-mono tabular-nums whitespace-nowrap text-emerald-700 dark:text-emerald-300">
                   Rs. {stats.posTotal.toLocaleString()}
                 </span>
-                <span className="text-[10px] text-slate-400 dark:text-slate-500">{stats.posCount} entries</span>
+                <span className="text-[10px] text-slate-400 dark:text-slate-500">({stats.posCount})</span>
               </div>
             </button>
 
@@ -420,32 +497,27 @@ export const CashBookModal: React.FC<CashBookModalProps> = ({ isOpen, onClose })
             <button
               type="button"
               onClick={() => setFilterCust((v) => !v)}
-              className={`flex items-center justify-between gap-2 p-2 rounded-xl border text-left transition-all cursor-pointer ${
+              className={`flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg border text-left transition-all cursor-pointer ${
                 filterCust
-                  ? 'bg-blue-50/90 border-blue-400 ring-2 ring-blue-500/20 text-blue-950 shadow-2xs dark:bg-[#0c1b2b] dark:border-sky-400 dark:ring-sky-500/30 dark:text-white dark:shadow-[0_0_12px_rgba(56,189,248,0.3)]'
+                  ? 'bg-blue-50/90 border-blue-400 ring-1 ring-blue-500/20 text-blue-950 dark:bg-[#0c1b2b] dark:border-sky-400 dark:ring-sky-500/30 dark:text-white'
                   : 'bg-white border-slate-200 text-slate-400 opacity-60 hover:opacity-100 dark:bg-[#161925] dark:border-[#23283B] dark:text-slate-500'
               }`}
             >
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5 min-w-0">
                 <input
                   type="checkbox"
                   checked={filterCust}
                   onChange={() => {}}
-                  className="w-4 h-4 text-blue-600 rounded-md border-slate-300 pointer-events-none"
+                  className="w-3.5 h-3.5 text-blue-600 rounded border-slate-300 pointer-events-none shrink-0"
                 />
-                <div>
-                  <span className="text-xs font-bold flex items-center gap-1">
-                    <Users className="w-3.5 h-3.5 text-blue-600 dark:text-sky-400" />
-                    Inflow: Customer & Capital
-                  </span>
-                  <span className="text-[10px] text-slate-500 dark:text-slate-400">Ledger payments & deposits</span>
-                </div>
+                <Users className="w-3 h-3 text-blue-600 dark:text-sky-400 shrink-0" />
+                <span className="text-[11px] font-bold truncate">Inflow: Customer</span>
               </div>
-              <div className="text-right shrink-0">
-                <span className="text-xs font-bold font-mono tabular-nums whitespace-nowrap text-blue-700 dark:text-sky-300 block">
+              <div className="text-right shrink-0 flex items-center gap-1.5">
+                <span className="text-[11px] font-bold font-mono tabular-nums whitespace-nowrap text-blue-700 dark:text-sky-300">
                   Rs. {stats.custTotal.toLocaleString()}
                 </span>
-                <span className="text-[10px] text-slate-400 dark:text-slate-500">{stats.custCount} entries</span>
+                <span className="text-[10px] text-slate-400 dark:text-slate-500">({stats.custCount})</span>
               </div>
             </button>
 
@@ -453,39 +525,34 @@ export const CashBookModal: React.FC<CashBookModalProps> = ({ isOpen, onClose })
             <button
               type="button"
               onClick={() => setFilterOutflows((v) => !v)}
-              className={`flex items-center justify-between gap-2 p-2 rounded-xl border text-left transition-all cursor-pointer ${
+              className={`flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg border text-left transition-all cursor-pointer ${
                 filterOutflows
-                  ? 'bg-rose-50/90 border-rose-400 ring-2 ring-rose-500/20 text-rose-950 shadow-2xs dark:bg-[#25101a] dark:border-pink-500 dark:ring-pink-500/30 dark:text-white dark:shadow-[0_0_12px_rgba(244,114,182,0.3)]'
+                  ? 'bg-rose-50/90 border-rose-400 ring-1 ring-rose-500/20 text-rose-950 dark:bg-[#25101a] dark:border-pink-500 dark:ring-pink-500/30 dark:text-white'
                   : 'bg-white border-slate-200 text-slate-400 opacity-60 hover:opacity-100 dark:bg-[#161925] dark:border-[#23283B] dark:text-slate-500'
               }`}
             >
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5 min-w-0">
                 <input
                   type="checkbox"
                   checked={filterOutflows}
                   onChange={() => {}}
-                  className="w-4 h-4 text-rose-600 rounded-md border-slate-300 pointer-events-none"
+                  className="w-3.5 h-3.5 text-rose-600 rounded border-slate-300 pointer-events-none shrink-0"
                 />
-                <div>
-                  <span className="text-xs font-bold flex items-center gap-1">
-                    <ArrowUpRight className="w-3.5 h-3.5 text-rose-600 dark:text-pink-400" />
-                    Outflows
-                  </span>
-                  <span className="text-[10px] text-slate-500 dark:text-slate-400">Expenses & supplier payouts</span>
-                </div>
+                <ArrowUpRight className="w-3 h-3 text-rose-600 dark:text-pink-400 shrink-0" />
+                <span className="text-[11px] font-bold truncate">Outflows</span>
               </div>
-              <div className="text-right">
-                <span className="text-xs font-bold font-mono text-rose-700 dark:text-pink-300 block">
+              <div className="text-right shrink-0 flex items-center gap-1.5">
+                <span className="text-[11px] font-bold font-mono tabular-nums whitespace-nowrap text-rose-700 dark:text-pink-300">
                   (Rs. {stats.outflowTotal.toLocaleString()})
                 </span>
-                <span className="text-[10px] text-slate-400 dark:text-slate-500">{stats.outflowCount} entries</span>
+                <span className="text-[10px] text-slate-400 dark:text-slate-500">({stats.outflowCount})</span>
               </div>
             </button>
           </div>
         </div>
 
         {/* Ledger Table View */}
-        <div className="flex-1 overflow-y-auto p-4">
+        <div className="flex-1 min-h-0 px-3.5 py-2 flex flex-col">
           {isLoading ? (
             <div className="py-12 text-center text-emerald-600 dark:text-emerald-400 font-medium animate-pulse">
               Loading cash ledger statement...
@@ -495,18 +562,18 @@ export const CashBookModal: React.FC<CashBookModalProps> = ({ isOpen, onClose })
               No transactions match the selected filters.
             </div>
           ) : (
-            <div className="overflow-x-auto rounded-xl border border-slate-200 shadow-2xs dark:border-[#23283B]">
-              <table className="w-full text-xs text-left">
-                <thead className="bg-slate-50 text-slate-600 font-semibold uppercase tracking-wider border-b border-slate-200 dark:bg-[#0F111A] dark:text-slate-400 dark:border-[#23283B]">
+            <div className="flex-1 min-h-0 overflow-y-auto overflow-x-auto rounded-xl border border-slate-200 shadow-2xs dark:border-[#23283B]">
+              <table className="w-full text-xs text-left border-separate border-spacing-0">
+                <thead className="text-slate-600 font-semibold uppercase tracking-wider dark:text-slate-400">
                   <tr>
-                    <th className="p-3 w-8"></th>
-                    <th className="p-3">Date & Time</th>
-                    <th className="p-3">Category</th>
-                    <th className="p-3">Description</th>
-                    <th className="p-3 text-right">Amount (PKR)</th>
+                    <th className="sticky top-0 z-10 bg-slate-50 border-b border-slate-200 dark:bg-[#0F111A] dark:border-[#23283B] px-3 py-2 w-8"></th>
+                    <th className="sticky top-0 z-10 bg-slate-50 border-b border-slate-200 dark:bg-[#0F111A] dark:border-[#23283B] px-3 py-2">Date & Time</th>
+                    <th className="sticky top-0 z-10 bg-slate-50 border-b border-slate-200 dark:bg-[#0F111A] dark:border-[#23283B] px-3 py-2">Category</th>
+                    <th className="sticky top-0 z-10 bg-slate-50 border-b border-slate-200 dark:bg-[#0F111A] dark:border-[#23283B] px-3 py-2">Description</th>
+                    <th className="sticky top-0 z-10 bg-slate-50 border-b border-slate-200 dark:bg-[#0F111A] dark:border-[#23283B] px-3 py-2 text-right">Amount (PKR)</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100 text-slate-700 dark:divide-[#23283B] dark:text-slate-200">
+                <tbody className="text-slate-700 dark:text-slate-200 [&>tr>td]:border-b [&>tr>td]:border-slate-100 dark:[&>tr>td]:border-[#23283B] [&>tr:last-child>td]:border-b-0">
                   {filteredEntries.flatMap((item) => {
                     const isExpanded = !!expandedRows[item.id];
                     const hasLineItems = Array.isArray(item.order_details) && item.order_details.length > 0;
@@ -531,7 +598,7 @@ export const CashBookModal: React.FC<CashBookModalProps> = ({ isOpen, onClose })
                         onClick={() => toggleRow(item.id)}
                         className="hover:bg-slate-50/80 transition-colors cursor-pointer dark:hover:bg-[#1A1E2E]"
                       >
-                        <td className="p-3 text-center">
+                        <td className="px-3 py-2 text-center">
                           {hasLineItems ? (
                             isExpanded ? (
                               <ChevronDown className="w-4 h-4 text-emerald-600 dark:text-emerald-400 inline" />
@@ -542,10 +609,10 @@ export const CashBookModal: React.FC<CashBookModalProps> = ({ isOpen, onClose })
                             <span className="w-4 h-4 inline-block" />
                           )}
                         </td>
-                        <td className="p-3 font-mono text-slate-600 whitespace-nowrap dark:text-slate-400">
+                        <td className="px-3 py-2 font-mono text-slate-600 whitespace-nowrap dark:text-slate-400">
                           {dateStr}
                         </td>
-                        <td className="p-3 font-bold whitespace-nowrap">
+                        <td className="px-3 py-2 font-bold whitespace-nowrap">
                           {isDeposit && isPos ? (
                             <span className="px-2 py-0.5 rounded text-[10px] bg-emerald-100 text-emerald-800 border border-emerald-200 font-semibold inline-flex items-center gap-1 dark:bg-emerald-950/60 dark:text-emerald-400 dark:border-emerald-500/50">
                               <ShoppingBag className="w-2.5 h-2.5" />
@@ -570,10 +637,10 @@ export const CashBookModal: React.FC<CashBookModalProps> = ({ isOpen, onClose })
                             </span>
                           )}
                         </td>
-                        <td className="p-3 font-medium text-slate-800 dark:text-white">
+                        <td className="px-3 py-2 font-medium text-slate-800 dark:text-white">
                           {item.description}
                         </td>
-                        <td className="p-3 text-right font-mono font-bold whitespace-nowrap">
+                        <td className="px-3 py-2 text-right font-mono font-bold whitespace-nowrap">
                           {isDeposit ? (
                             <span className="text-emerald-600 dark:text-emerald-400">
                               +Rs. {amountVal.toLocaleString()}
@@ -654,28 +721,28 @@ export const CashBookModal: React.FC<CashBookModalProps> = ({ isOpen, onClose })
         </div>
 
         {/* Dynamic Filtered Total & Owner Insight Bar */}
-        <div className="p-3.5 bg-gradient-to-r from-emerald-50 via-teal-50 to-slate-50 border-t border-emerald-200 shrink-0 dark:from-[#092218] dark:via-[#0c1e28] dark:to-[#121520] dark:border-emerald-500/30">
-          <div className="flex flex-col sm:flex-row items-center justify-between gap-3">
+        <div className="px-3.5 py-2 bg-gradient-to-r from-emerald-50 via-teal-50 to-slate-50 border-t border-emerald-200 shrink-0 dark:from-[#092218] dark:via-[#0c1e28] dark:to-[#121520] dark:border-emerald-500/30">
+          <div className="flex flex-col sm:flex-row items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <span className="p-1.5 rounded-lg bg-emerald-600 text-white shadow-2xs dark:bg-emerald-500/20 dark:border dark:border-emerald-400/80 dark:text-emerald-400 dark:shadow-[0_0_10px_rgba(52,211,153,0.3)]">
-                <Sparkles className="w-4 h-4" />
+              <span className="p-1 rounded-lg bg-emerald-600 text-white shadow-2xs dark:bg-emerald-500/20 dark:border dark:border-emerald-400/80 dark:text-emerald-400">
+                <Sparkles className="w-3.5 h-3.5" />
               </span>
               <div>
-                <span className="text-[10px] font-bold text-emerald-800 uppercase tracking-wider block dark:text-emerald-400">
+                <span className="text-[10px] font-bold text-emerald-800 uppercase tracking-wider block leading-tight dark:text-emerald-400">
                   Owner Cash Insights
                 </span>
-                <p className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                <p className="text-[11px] font-bold text-slate-900 dark:text-slate-100 leading-tight">
                   {getOwnerInsight()}
                 </p>
               </div>
             </div>
 
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-3 shrink-0">
               <div className="text-right">
-                <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block dark:text-slate-400">
+                <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block leading-tight dark:text-slate-400">
                   Dynamic Filtered Total ({filteredEntries.length} items)
                 </span>
-                <span className={`text-base font-black font-mono tabular-nums ${
+                <span className={`text-sm font-black font-mono tabular-nums ${
                   stats.netFilteredTotal >= 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'
                 }`}>
                   {stats.netFilteredTotal >= 0 ? `+Rs. ${stats.netFilteredTotal.toLocaleString()}` : `-Rs. ${Math.abs(stats.netFilteredTotal).toLocaleString()}`}
@@ -686,7 +753,7 @@ export const CashBookModal: React.FC<CashBookModalProps> = ({ isOpen, onClose })
         </div>
 
         {/* Modal Action Footer */}
-        <div className="p-4 bg-slate-50 border-t border-slate-200 flex justify-between items-center shrink-0 dark:bg-[#0F111A] dark:border-[#23283B]">
+        <div className="px-4 py-2.5 bg-slate-50 border-t border-slate-200 flex justify-between items-center shrink-0 dark:bg-[#0F111A] dark:border-[#23283B]">
           <button
             onClick={() => refetch()}
             className="px-3 py-1.5 bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 font-semibold text-xs rounded-xl transition flex items-center gap-1.5 cursor-pointer shadow-2xs dark:bg-[#161925] dark:border-[#2D3349] dark:text-slate-200 hover:dark:bg-[#1E2438]"
@@ -696,7 +763,7 @@ export const CashBookModal: React.FC<CashBookModalProps> = ({ isOpen, onClose })
           </button>
           <button
             onClick={onClose}
-            className="px-5 py-2.5 bg-slate-800 hover:bg-slate-900 text-white font-bold text-xs rounded-xl shadow-xs transition-all cursor-pointer dark:bg-[#1E2438] dark:border dark:border-[#2D3349] hover:dark:bg-[#28304a] dark:text-white"
+            className="px-4 py-1.5 bg-slate-800 hover:bg-slate-900 text-white font-bold text-xs rounded-xl shadow-xs transition-all cursor-pointer dark:bg-[#1E2438] dark:border dark:border-[#2D3349] hover:dark:bg-[#28304a] dark:text-white"
           >
             Close Audit Statement
           </button>

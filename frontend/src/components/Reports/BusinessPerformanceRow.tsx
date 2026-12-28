@@ -4,6 +4,7 @@ import { TrendingUp, TrendingDown, DollarSign, Receipt, Calendar, Filter, Extern
 import api from '../../services/api';
 import { useReportStore } from '../../store/useReportStore';
 import { ExpensesListModal } from './ExpensesListModal';
+import { getLocalDateRange } from '../../utils/dateRange';
 import { LogExpenseModal } from '../../pages/POS/LogExpenseModal';
 
 export type FilterOption = 'this_month' | 'today' | 'yesterday' | 'last_7_days' | 'custom';
@@ -25,51 +26,8 @@ export const BusinessPerformanceRow: React.FC = () => {
   const [isExpensesModalOpen, setIsExpensesModalOpen] = useState(false);
   const [isLogExpenseOpen, setIsLogExpenseOpen] = useState(false);
 
-  // Helper to get precise Start-of-Day (00:00:00.000) and End-of-Day (23:59:59.999) ISO strings in local timezone
-  const getDateRange = (): { startDate?: string; endDate?: string } => {
-    const now = new Date();
-
-    if (filterOption === 'today') {
-      const start = new Date();
-      start.setHours(0, 0, 0, 0);
-
-      const end = new Date();
-      end.setHours(23, 59, 59, 999);
-
-      return { startDate: start.toISOString(), endDate: end.toISOString() };
-    }
-
-    if (filterOption === 'yesterday') {
-      const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 0, 0, 0, 0);
-      const end = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 23, 59, 59, 999);
-      return { startDate: start.toISOString(), endDate: end.toISOString() };
-    }
-
-    if (filterOption === 'last_7_days') {
-      const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6, 0, 0, 0, 0);
-      const end = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
-      return { startDate: start.toISOString(), endDate: end.toISOString() };
-    }
-
-    if (filterOption === 'this_month') {
-      const start = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
-      const end = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
-      return { startDate: start.toISOString(), endDate: end.toISOString() };
-    }
-
-    if (filterOption === 'custom') {
-      const start = customStartDate ? new Date(`${customStartDate}T00:00:00.000`) : undefined;
-      const end = customEndDate ? new Date(`${customEndDate}T23:59:59.999`) : undefined;
-      return {
-        startDate: start ? start.toISOString() : undefined,
-        endDate: end ? end.toISOString() : undefined,
-      };
-    }
-
-    return {};
-  };
-
-  const { startDate, endDate } = getDateRange();
+  // Helper to compute date range using local calendar dates (YYYY-MM-DD)
+  const { startDate, endDate } = getLocalDateRange(filterOption, customStartDate, customEndDate);
 
   const { data: pnlData, isLoading, error, refetch } = useQuery<PnLData>({
     queryKey: ['pnlReport', filterOption, startDate, endDate],

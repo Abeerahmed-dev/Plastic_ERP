@@ -23,6 +23,7 @@ import {
 import api from '../../services/api';
 import { reportsService } from '../../services/reports.service';
 import { useErpSync } from '../../utils/erpSyncBus';
+import { getLocalDateRange, toLocalDateString } from '../../utils/dateRange';
 
 export type FilterOption = 'this_month' | 'today' | 'yesterday' | 'last_7_days' | 'custom';
 
@@ -165,49 +166,8 @@ export const BusinessPerformanceCharts: React.FC = () => {
   const [barViewMode, setBarViewMode] = useState<'structure' | 'daily'>('structure');
   const [activeChartTab, setActiveChartTab] = useState<'trajectory' | 'breakdown' | 'both'>('trajectory');
 
-  // Helper to compute date range
-  const getDateRange = (): { startDate?: string; endDate?: string } => {
-    const now = new Date();
-
-    if (filterOption === 'today') {
-      const start = new Date();
-      start.setHours(0, 0, 0, 0);
-      const end = new Date();
-      end.setHours(23, 59, 59, 999);
-      return { startDate: start.toISOString(), endDate: end.toISOString() };
-    }
-
-    if (filterOption === 'yesterday') {
-      const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 0, 0, 0, 0);
-      const end = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 23, 59, 59, 999);
-      return { startDate: start.toISOString(), endDate: end.toISOString() };
-    }
-
-    if (filterOption === 'last_7_days') {
-      const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6, 0, 0, 0, 0);
-      const end = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
-      return { startDate: start.toISOString(), endDate: end.toISOString() };
-    }
-
-    if (filterOption === 'this_month') {
-      const start = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
-      const end = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
-      return { startDate: start.toISOString(), endDate: end.toISOString() };
-    }
-
-    if (filterOption === 'custom') {
-      const start = customStartDate ? new Date(`${customStartDate}T00:00:00.000`) : undefined;
-      const end = customEndDate ? new Date(`${customEndDate}T23:59:59.999`) : undefined;
-      return {
-        startDate: start ? start.toISOString() : undefined,
-        endDate: end ? end.toISOString() : undefined,
-      };
-    }
-
-    return {};
-  };
-
-  const { startDate, endDate } = getDateRange();
+  // Helper to compute date range using local calendar dates (YYYY-MM-DD)
+  const { startDate, endDate } = getLocalDateRange(filterOption, customStartDate, customEndDate);
 
   // 1. Fetch P&L aggregate data for the period
   const {
@@ -281,7 +241,7 @@ export const BusinessPerformanceCharts: React.FC = () => {
       if (exp.expense_date) {
         dStr = String(exp.expense_date).split('T')[0];
       } else if (exp.created_at) {
-        dStr = new Date(exp.created_at).toISOString().split('T')[0];
+        dStr = toLocalDateString(new Date(exp.created_at));
       }
       if (dStr) {
         expMap.set(dStr, (expMap.get(dStr) || 0) + Number(exp.amount || 0));
@@ -299,7 +259,7 @@ export const BusinessPerformanceCharts: React.FC = () => {
 
     // If both are empty but pnlData has values, generate period point
     if (dateSet.size === 0 && pnlData && (pnlData.total_sales > 0 || pnlData.total_expenses > 0)) {
-      const todayStr = new Date().toISOString().split('T')[0];
+      const todayStr = toLocalDateString(new Date());
       return [
         {
           date: todayStr,

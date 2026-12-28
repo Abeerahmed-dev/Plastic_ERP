@@ -1,6 +1,6 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { SearchableCombobox, ComboboxOption } from './SearchableCombobox';
-import { MapPin, User, FileText, RotateCcw, Filter, CheckCircle2 } from 'lucide-react';
+import { MapPin, User, FileText, RotateCcw, Filter, CheckCircle2, Calendar } from 'lucide-react';
 
 export interface CascadingFilterBarProps {
   // State from useCascadingFilters
@@ -31,6 +31,9 @@ export interface CascadingFilterBarProps {
   showDate?: boolean;
   selectedDate?: string;
   onDateChange?: (date: string) => void;
+  selectedStartDate?: string;
+  selectedEndDate?: string;
+  onDateRangeChange?: (startDate: string, endDate: string) => void;
   cityLabel?: string;
   nameLabel?: string;
   invoiceLabel?: string;
@@ -79,6 +82,9 @@ export function CascadingFilterBar({
   showDate = false,
   selectedDate = '',
   onDateChange,
+  selectedStartDate = '',
+  selectedEndDate = '',
+  onDateRangeChange,
   cityLabel = 'City',
   nameLabel = 'Entity / Name',
   invoiceLabel = 'Invoice #',
@@ -95,18 +101,46 @@ export function CascadingFilterBar({
   const isNameDisabled = nameOptions.length === 0;
   const isInvoiceDisabled = invoiceOptions.length === 0;
 
+  const [isDateRangeMode, setIsDateRangeMode] = useState<boolean>(
+    () => Boolean(selectedStartDate || selectedEndDate)
+  );
+  const effectiveRangeMode = Boolean(onDateRangeChange) && (isDateRangeMode || Boolean(selectedStartDate || selectedEndDate));
+
   const hasStatusFilter = Boolean(selectedStatus && selectedStatus !== 'All');
-  const hasActiveFilters = Boolean(selectedCity || selectedName || selectedInvoice || hasStatusFilter);
+  const hasDateFilter = Boolean(
+    (selectedDate && selectedDate.trim() !== '') ||
+    (selectedStartDate && selectedStartDate.trim() !== '') ||
+    (selectedEndDate && selectedEndDate.trim() !== '')
+  );
+  const hasActiveFilters = Boolean(selectedCity || selectedName || selectedInvoice || hasStatusFilter || hasDateFilter);
   const activeCount = [
     selectedCity,
     selectedName,
     selectedInvoice,
+    hasDateFilter ? (selectedDate || `${selectedStartDate || '...'}..${selectedEndDate || '...'}`) : null,
     hasStatusFilter ? selectedStatus : null,
   ].filter(Boolean).length;
 
   const handleReset = () => {
     if (onStatusChange) onStatusChange('All');
+    if (onDateChange) onDateChange('');
+    if (onDateRangeChange) onDateRangeChange('', '');
+    setIsDateRangeMode(false);
     if (onReset) onReset();
+  };
+
+  const handleToggleDateRange = () => {
+    if (!onDateRangeChange) return;
+    if (effectiveRangeMode) {
+      setIsDateRangeMode(false);
+      onDateRangeChange('', '');
+    } else {
+      setIsDateRangeMode(true);
+      if (selectedDate) {
+        onDateRangeChange(selectedDate, '');
+        onDateChange?.('');
+      }
+    }
   };
 
   const gridColsClass =
@@ -148,8 +182,8 @@ export function CascadingFilterBar({
         )}
       </div>
 
-      {/* Single-Row Filters: Customer -> City -> Invoice # -> Date -> Status */}
-      <div className="flex flex-wrap lg:flex-nowrap items-end gap-2.5">
+      {/* Single-Row Filters: Customer -> City -> Invoice # -> Date/Range -> Status */}
+      <div className={`flex flex-wrap ${effectiveRangeMode ? '2xl:flex-nowrap' : 'lg:flex-nowrap'} items-end gap-2.5`}>
         {/* 1. Customer / Name */}
         <div className="flex flex-col gap-1 w-full sm:flex-[1.5] min-w-[180px]">
           <label className="flex items-center gap-1.5 text-xs font-medium text-slate-600">
@@ -223,18 +257,58 @@ export function CascadingFilterBar({
           </div>
         )}
 
-        {/* 4. Date (Compact) */}
+        {/* 4. Date / Date Range (Compact) */}
         {showDate && (
-          <div className="flex flex-col gap-1 w-full sm:w-[145px] shrink-0">
-            <label className="flex items-center gap-1.5 text-xs font-medium text-slate-600">
-              <span>Date</span>
-            </label>
-            <input
-              type="date"
-              value={selectedDate}
-              onChange={(e) => onDateChange?.(e.target.value)}
-              className="w-full h-10 rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-800 shadow-2xs hover:border-slate-300 focus:border-blue-500 focus:ring-2 focus:ring-blue-100 transition outline-none"
-            />
+          <div className={`flex flex-col gap-1 shrink-0 ${effectiveRangeMode ? 'w-full sm:w-auto' : 'w-full sm:w-[145px]'}`}>
+            <div className="flex items-center justify-between gap-2">
+              <label className="flex items-center gap-1 text-xs font-medium text-slate-600">
+                <Calendar className="h-3.5 w-3.5 text-slate-400" />
+                <span>{effectiveRangeMode ? 'Date Range' : 'Date'}</span>
+              </label>
+              {onDateRangeChange && (
+                <button
+                  type="button"
+                  onClick={handleToggleDateRange}
+                  className={`px-1.5 py-0.5 rounded text-[10px] font-bold border transition cursor-pointer ${
+                    effectiveRangeMode
+                      ? 'bg-blue-600 text-white border-blue-600'
+                      : 'bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-200'
+                  }`}
+                  title={effectiveRangeMode ? 'Switch to single date' : 'Filter by date range (From - To)'}
+                >
+                  {effectiveRangeMode ? 'Single' : 'Range'}
+                </button>
+              )}
+            </div>
+            {effectiveRangeMode ? (
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="date"
+                  aria-label="From date"
+                  value={selectedStartDate}
+                  max={selectedEndDate || undefined}
+                  onChange={(e) => onDateRangeChange?.(e.target.value, selectedEndDate)}
+                  className="w-full sm:w-[134px] h-10 rounded-xl border border-slate-200 bg-white px-2 py-2 text-xs font-semibold text-slate-800 shadow-2xs hover:border-slate-300 focus:border-blue-500 focus:ring-2 focus:ring-blue-100 transition outline-none"
+                />
+                <span className="text-[11px] font-bold text-slate-400 shrink-0">to</span>
+                <input
+                  type="date"
+                  aria-label="To date"
+                  value={selectedEndDate}
+                  min={selectedStartDate || undefined}
+                  onChange={(e) => onDateRangeChange?.(selectedStartDate, e.target.value)}
+                  className="w-full sm:w-[134px] h-10 rounded-xl border border-slate-200 bg-white px-2 py-2 text-xs font-semibold text-slate-800 shadow-2xs hover:border-slate-300 focus:border-blue-500 focus:ring-2 focus:ring-blue-100 transition outline-none"
+                />
+              </div>
+            ) : (
+              <input
+                type="date"
+                aria-label="Filter by date"
+                value={selectedDate}
+                onChange={(e) => onDateChange?.(e.target.value)}
+                className="w-full h-10 rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-800 shadow-2xs hover:border-slate-300 focus:border-blue-500 focus:ring-2 focus:ring-blue-100 transition outline-none"
+              />
+            )}
           </div>
         )}
 

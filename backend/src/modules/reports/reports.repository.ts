@@ -656,7 +656,7 @@ export async function getCashierTallyReport(userId: string) {
 
 export async function getPnLReport(startDate?: string, endDate?: string) {
   try {
-    const { startDate: sDateObj, endDate: eDateObj } = parseDateFilter(startDate, endDate);
+    const { startDateStr, endDateStr } = parseDateFilter(startDate, endDate);
 
     let salesQuery = db('sales_invoices as si')
       .whereNotIn('si.status', ['CANCELLED', 'VOID'])
@@ -668,11 +668,11 @@ export async function getPnLReport(startDate?: string, endDate?: string) {
           .from('sales_invoices as si')
           .whereNotIn('si.status', ['CANCELLED', 'VOID'])
           .modify((qb: any) => {
-            if (sDateObj) {
-              qb.whereRaw('COALESCE(si.date, si.created_at::date) >= ?', [sDateObj]);
+            if (startDateStr) {
+              qb.whereRaw('COALESCE(si.date, si.created_at::date) >= ?', [startDateStr]);
             }
-            if (eDateObj) {
-              qb.whereRaw('COALESCE(si.date, si.created_at::date) <= ?', [eDateObj]);
+            if (endDateStr) {
+              qb.whereRaw('COALESCE(si.date, si.created_at::date) <= ?', [endDateStr]);
             }
           });
       })
@@ -686,14 +686,14 @@ export async function getPnLReport(startDate?: string, endDate?: string) {
       expensesQuery = expensesQuery.whereNull('e.purchase_id');
     }
 
-    if (sDateObj) {
-      salesQuery = salesQuery.whereRaw('COALESCE(si.date, si.created_at::date) >= ?', [sDateObj]);
-      expensesQuery = expensesQuery.whereRaw('COALESCE(e.expense_date, e.created_at::date) >= ?', [sDateObj]);
+    if (startDateStr) {
+      salesQuery = salesQuery.whereRaw('COALESCE(si.date, si.created_at::date) >= ?', [startDateStr]);
+      expensesQuery = expensesQuery.whereRaw('COALESCE(e.expense_date, e.created_at::date) >= ?', [startDateStr]);
     }
 
-    if (eDateObj) {
-      salesQuery = salesQuery.whereRaw('COALESCE(si.date, si.created_at::date) <= ?', [eDateObj]);
-      expensesQuery = expensesQuery.whereRaw('COALESCE(e.expense_date, e.created_at::date) <= ?', [eDateObj]);
+    if (endDateStr) {
+      salesQuery = salesQuery.whereRaw('COALESCE(si.date, si.created_at::date) <= ?', [endDateStr]);
+      expensesQuery = expensesQuery.whereRaw('COALESCE(e.expense_date, e.created_at::date) <= ?', [endDateStr]);
     }
 
     const [salesRes, cogsRes, expRes] = await Promise.all([
@@ -1144,8 +1144,8 @@ export async function getIncomeStatementReport(startDate?: string, endDate?: str
     const filter = parseDateFilter(startDate, endDate);
     const sDateObj = filter.startDate || defaultStart;
     const eDateObj = filter.endDate || defaultEnd;
-    const sDateOnly = toDateOnlyString(sDateObj);
-    const eDateOnly = toDateOnlyString(eDateObj);
+    const sDateOnly = filter.startDateStr || toDateOnlyString(sDateObj)!;
+    const eDateOnly = filter.endDateStr || toDateOnlyString(eDateObj)!;
 
     // 1. Gross Sales & Delivery Revenue Query
     const salesQuery = db('sales_invoices as si')
@@ -1157,8 +1157,8 @@ export async function getIncomeStatementReport(startDate?: string, endDate?: str
         db.raw('SUM(CAST(COALESCE(si.total_amount, 0) AS NUMERIC) - CAST(COALESCE(si.delivery_charge, 0) AS NUMERIC)) as gross_sales'),
         db.raw('SUM(CAST(COALESCE(si.delivery_charge, 0) AS NUMERIC)) as delivery_revenue')
       )
-      .whereRaw('COALESCE(si.date, si.created_at::date) >= ?', [sDateObj])
-      .whereRaw('COALESCE(si.date, si.created_at::date) <= ?', [eDateObj]);
+      .whereRaw('COALESCE(si.date, si.created_at::date) >= ?', [sDateOnly])
+      .whereRaw('COALESCE(si.date, si.created_at::date) <= ?', [eDateOnly]);
 
     // 2. Sales Returns Query
     const returnsQuery = db('sales_invoices as si')
@@ -1169,8 +1169,8 @@ export async function getIncomeStatementReport(startDate?: string, endDate?: str
           .orWhere('si.total_amount', '<', 0);
       })
       .select(db.raw('SUM(ABS(CAST(COALESCE(si.total_amount, 0) AS NUMERIC))) as total_returns'))
-      .whereRaw('COALESCE(si.date, si.created_at::date) >= ?', [sDateObj])
-      .whereRaw('COALESCE(si.date, si.created_at::date) <= ?', [eDateObj]);
+      .whereRaw('COALESCE(si.date, si.created_at::date) >= ?', [sDateOnly])
+      .whereRaw('COALESCE(si.date, si.created_at::date) <= ?', [eDateOnly]);
 
     // 3. COGS Query (sums realized actual_cogs plus remaining estimated overdraft COGS placeholders)
     const cogsQuery = db('sales_invoice_items as sii')
@@ -1184,8 +1184,8 @@ export async function getIncomeStatementReport(startDate?: string, endDate?: str
               .orWhere('si.invoice_type', 'CREDIT_NOTE')
               .orWhere('si.invoice_type', 'RETURN');
           })
-          .whereRaw('COALESCE(si.date, si.created_at::date) >= ?', [sDateObj])
-          .whereRaw('COALESCE(si.date, si.created_at::date) <= ?', [eDateObj]);
+          .whereRaw('COALESCE(si.date, si.created_at::date) >= ?', [sDateOnly])
+          .whereRaw('COALESCE(si.date, si.created_at::date) <= ?', [eDateOnly]);
       })
       .select(
         db.raw(buildTotalCogsSumSql(undefined, 'total_cogs'))
@@ -1196,14 +1196,14 @@ export async function getIncomeStatementReport(startDate?: string, endDate?: str
 
     let expensesQuery = db('expenses as e')
       .select(db.raw('SUM(CAST(COALESCE(e.amount, 0) AS NUMERIC)) as total_expenses'))
-      .whereRaw('COALESCE(e.expense_date, e.created_at::date) >= ?', [sDateObj])
-      .whereRaw('COALESCE(e.expense_date, e.created_at::date) <= ?', [eDateObj]);
+      .whereRaw('COALESCE(e.expense_date, e.created_at::date) >= ?', [sDateOnly])
+      .whereRaw('COALESCE(e.expense_date, e.created_at::date) <= ?', [eDateOnly]);
 
     // 5. Expenses Breakdown Query
     let expensesBreakdownQuery = db('expenses as e')
       .select('category', db.raw('SUM(CAST(COALESCE(amount, 0) AS NUMERIC)) as total'))
-      .whereRaw('COALESCE(e.expense_date, e.created_at::date) >= ?', [sDateObj])
-      .whereRaw('COALESCE(e.expense_date, e.created_at::date) <= ?', [eDateObj])
+      .whereRaw('COALESCE(e.expense_date, e.created_at::date) >= ?', [sDateOnly])
+      .whereRaw('COALESCE(e.expense_date, e.created_at::date) <= ?', [eDateOnly])
       .groupBy('category')
       .orderBy('total', 'desc');
 
@@ -1266,8 +1266,8 @@ export async function getIncomeStatementReturnsDetail(startDate?: string, endDat
     const defaultEnd = new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999));
 
     const filter = parseDateFilter(startDate, endDate);
-    const sDateObj = filter.startDate || defaultStart;
-    const eDateObj = filter.endDate || defaultEnd;
+    const sDateOnly = filter.startDateStr || toDateOnlyString(defaultStart)!;
+    const eDateOnly = filter.endDateStr || toDateOnlyString(defaultEnd)!;
 
     const query = db('sales_invoices as si')
       .innerJoin('sales_invoice_items as sii', 'sii.invoice_id', 'si.id')
@@ -1292,8 +1292,8 @@ export async function getIncomeStatementReturnsDetail(startDate?: string, endDat
         db.raw('ABS(CAST(COALESCE(sii.net_kg_processed, sii.quantity, 0) AS NUMERIC)) as returned_kg'),
         db.raw('ABS(CAST(COALESCE(sii.total_price, si.total_amount, 0) AS NUMERIC)) as refund_amount')
       )
-      .whereRaw('COALESCE(si.date, si.created_at::date) >= ?', [sDateObj])
-      .whereRaw('COALESCE(si.date, si.created_at::date) <= ?', [eDateObj])
+      .whereRaw('COALESCE(si.date, si.created_at::date) >= ?', [sDateOnly])
+      .whereRaw('COALESCE(si.date, si.created_at::date) <= ?', [eDateOnly])
       .orderBy('si.created_at', 'desc');
 
 
@@ -1325,7 +1325,7 @@ export async function getIncomeStatementReturnsDetail(startDate?: string, endDat
 
 export async function getMarginAnalyticsReport(startDate?: string, endDate?: string) {
   try {
-    const { startDate: sDateObj, endDate: eDateObj, startDateStr, endDateStr } = parseDateFilter(startDate, endDate);
+    const { startDateStr, endDateStr } = parseDateFilter(startDate, endDate);
 
     // 1. Margin by Product
     let pQuery = db('sales_invoice_items as sii')
@@ -1395,16 +1395,16 @@ export async function getMarginAnalyticsReport(startDate?: string, endDate?: str
       )
       .orderByRaw('COALESCE(si.date, si.created_at::date) ASC');
 
-    if (sDateObj) {
-      pQuery = pQuery.whereRaw('COALESCE(si.date, si.created_at::date) >= ?', [sDateObj]);
-      cQuery = cQuery.whereRaw('COALESCE(si.date, si.created_at::date) >= ?', [sDateObj]);
-      tQuery = tQuery.whereRaw('COALESCE(si.date, si.created_at::date) >= ?', [sDateObj]);
+    if (startDateStr) {
+      pQuery = pQuery.whereRaw('COALESCE(si.date, si.created_at::date) >= ?', [startDateStr]);
+      cQuery = cQuery.whereRaw('COALESCE(si.date, si.created_at::date) >= ?', [startDateStr]);
+      tQuery = tQuery.whereRaw('COALESCE(si.date, si.created_at::date) >= ?', [startDateStr]);
     }
 
-    if (eDateObj) {
-      pQuery = pQuery.whereRaw('COALESCE(si.date, si.created_at::date) <= ?', [eDateObj]);
-      cQuery = cQuery.whereRaw('COALESCE(si.date, si.created_at::date) <= ?', [eDateObj]);
-      tQuery = tQuery.whereRaw('COALESCE(si.date, si.created_at::date) <= ?', [eDateObj]);
+    if (endDateStr) {
+      pQuery = pQuery.whereRaw('COALESCE(si.date, si.created_at::date) <= ?', [endDateStr]);
+      cQuery = cQuery.whereRaw('COALESCE(si.date, si.created_at::date) <= ?', [endDateStr]);
+      tQuery = tQuery.whereRaw('COALESCE(si.date, si.created_at::date) <= ?', [endDateStr]);
     }
 
     const [productRows, customerRows, trendRows] = await Promise.all([pQuery, cQuery, tQuery]);

@@ -115,7 +115,7 @@ export const ExpensesListModal: React.FC<ExpensesListModalProps> = ({
                   {expenses.map((exp) => (
                     <tr key={exp.id} className="hover:bg-slate-50/70 dark:hover:bg-[#181c2b]">
                       <td className="p-3 font-mono font-medium text-slate-600 dark:text-slate-400">
-                        {exp.expense_date}
+                        {exp.expense_date ? String(exp.expense_date).split('T')[0] : '-'}
                       </td>
                       <td className="p-3 font-semibold text-slate-900 dark:text-white">
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 text-amber-700 border border-amber-200 font-bold dark:bg-amber-950/40 dark:border-amber-900/60 dark:text-amber-300">
