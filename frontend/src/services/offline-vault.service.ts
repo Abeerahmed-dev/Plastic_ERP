@@ -185,6 +185,20 @@ class OfflineVaultService {
     return this.putRecord(record);
   }
 
+  public async updateOfflineInvoice(id: string, updatedFields: Partial<OfflineInvoiceRecord>): Promise<void> {
+    const existing = (await this.getOfflineInvoices()).find((r) => r.id === id);
+    if (!existing) return;
+    await this.putRecord({
+      ...existing,
+      ...updatedFields,
+      payload: {
+        ...(existing.payload || {}),
+        ...(updatedFields.payload || {}),
+      },
+      status: 'PENDING',
+    });
+  }
+
   /**
    * Retrieve all queued offline invoices sorted newest-first or chronologically
    */
@@ -320,6 +334,16 @@ class OfflineVaultService {
         } else if (act.action_type === 'UPDATE_INVOICE_NOTE') {
           const base = act.entity_type === 'customer' ? '/customers' : '/suppliers';
           await api.patch(`${base}/${act.entity_id}/invoice-notes/${act.target_id}`, act.payload);
+        } else if (act.action_type === 'SOFT_DELETE_CUSTOMER') {
+          await api.delete(`/customers/${act.target_id}`);
+        } else if (act.action_type === 'RESTORE_CUSTOMER') {
+          await api.post(`/customers/${act.target_id}/restore`);
+        } else if (act.action_type === 'SOFT_DELETE_SUPPLIER') {
+          await api.delete(`/suppliers/${act.target_id}`);
+        } else if (act.action_type === 'RESTORE_SUPPLIER') {
+          await api.post(`/suppliers/${act.target_id}/restore`);
+        } else if (act.action_type === 'UPDATE_SALES_INVOICE') {
+          await api.put(`/invoices/${act.target_id}`, act.payload);
         }
         succeededIds.push(act.id);
       } catch (err: any) {

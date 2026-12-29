@@ -1,3 +1,12 @@
+export interface DeletedEntitySnapshot {
+  code: string;
+  name: string;
+  city: string | null;
+  phone: string | null;
+  outstandingAtDelete: number;
+  advanceAtDelete: number;
+}
+
 export interface Customer {
   id: string;
   code: string;
@@ -20,6 +29,10 @@ export interface Customer {
   total_paid?: number;
   net_lifetime_volume_kg?: number;
   is_active: boolean;
+  is_deleted?: boolean;
+  deleted_at?: string | null;
+  deleted_by?: string | null;
+  deleted_snapshot?: DeletedEntitySnapshot | null;
   notes: string | null;
   ledger_note?: string | null;
   ledgerNote?: string | null;
@@ -55,4 +68,5 @@ export interface CustomerFilters {
   region?: string;
   customer_type?: string;
   is_active?: boolean;
+  is_deleted?: boolean;
 }

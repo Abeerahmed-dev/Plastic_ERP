@@ -1,7 +1,7 @@
 import { useState, useMemo, useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Link, useSearchParams } from 'react-router-dom';
-import { Plus, FileText, RotateCcw, ShoppingCart, Printer, ArrowLeft, UserCheck, ShieldCheck, User, Clock } from 'lucide-react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Plus, FileText, RotateCcw, ShoppingCart, Printer, ArrowLeft, UserCheck, ShieldCheck, User, Clock, Edit2, Lock } from 'lucide-react';
 import { invoicesService } from '../../services/invoices.service';
 import { posService } from '../../services/pos.service';
 import { offlineVaultService, OFFLINE_VAULT_CHANGED_EVENT, OfflineInvoiceRecord } from '../../services/offline-vault.service';
@@ -34,6 +34,7 @@ export default function InvoicesListPage({ defaultType }: InvoicesListPageProps 
   const isOwnerOrAccountant = isOwner || userRole === 'ACCOUNTANT';
 
   const [searchParams, setSearchParams] = useSearchParams();
+  const navigate = useNavigate();
   const typeParam = searchParams.get('type');
 
   const initialTab = (defaultType || (typeParam === 'pos' ? 'pos' : typeParam === 'all' ? 'all' : 'erp')) as 'erp' | 'pos' | 'all';
@@ -63,8 +64,8 @@ export default function InvoicesListPage({ defaultType }: InvoicesListPageProps 
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
   const [detailModalInvoice, setDetailModalInvoice] = useState<InvoiceDetailData | null>(null);
   const [isDetailModalOpen, setIsDetailModalOpen] = useState(false);
+  const [editModalInvoice, setEditModalInvoice] = useState<any | null>(null);
   const [printingInvoiceId, setPrintingInvoiceId] = useState<string | null>(null);
-  const [printingA4InvoiceId, setPrintingA4InvoiceId] = useState<string | null>(null);
   const [invoiceToPrint, setInvoiceToPrint] = useState<any | null>(null);
   const [printCopyMode, setPrintCopyMode] = useState<'ORIGINAL' | 'DUPLICATE' | 'BOTH'>('ORIGINAL');
 
@@ -78,6 +79,7 @@ export default function InvoicesListPage({ defaultType }: InvoicesListPageProps 
   const [isReturnModalOpen, setIsReturnModalOpen] = useState(false);
 
   const canWrite = isCashier || isOwner || hasPermission('customers:write') || hasPermission('sales:write');
+  const canEditInvoices = isOwner || userRole === 'ACCOUNTANT';
 
   const { data: serverInvoices = [], isLoading, refetch } = useQuery({
     queryKey: ['invoices'],
@@ -291,6 +293,20 @@ export default function InvoicesListPage({ defaultType }: InvoicesListPageProps 
     setIsReturnModalOpen(true);
   };
 
+  const handleOpenEdit = (inv: any) => {
+    const isPosBill =
+      String(inv?.invoice_number || '').startsWith('POS-') ||
+      (inv?.notes && String(inv.notes).includes('POS')) ||
+      activeTab === 'pos';
+    if (isPosBill) {
+      navigate(`/pos?edit=${encodeURIComponent(inv.id)}`);
+      return;
+    }
+    setEditModalInvoice(inv);
+    setUseClassicModal(false);
+    setIsModalOpen(true);
+  };
+
   const handlePrintThermal = async (invoice: any) => {
     try {
       setPrintingInvoiceId(invoice.id);
@@ -309,24 +325,6 @@ export default function InvoicesListPage({ defaultType }: InvoicesListPageProps 
       console.error('Failed to print thermal receipt:', err);
     } finally {
       setPrintingInvoiceId(null);
-    }
-  };
-
-  const handlePrintA4 = async (invoice: any) => {
-    try {
-      setPrintingA4InvoiceId(invoice.id);
-      let fullInvoice = invoice;
-      if (!fullInvoice.items || fullInvoice.items.length === 0) {
-        fullInvoice = await invoicesService.getInvoice(invoice.id);
-      }
-      const prepared = prepareInvoiceForPrint(fullInvoice, allProducts);
-      setPrintCopyMode('ORIGINAL');
-      setInvoiceToPrint(prepared);
-    } catch (err) {
-      console.error('Failed to load invoice for A4 printing:', err);
-      toast.error('Failed to load invoice details for printing');
-    } finally {
-      setPrintingA4InvoiceId(null);
     }
   };
 
@@ -369,8 +367,20 @@ export default function InvoicesListPage({ defaultType }: InvoicesListPageProps 
       }
       if (selectedStatus === 'Returned') {
         matchesStatus = isReturned;
-      } else if (selectedStatus === 'Standard') {
-        matchesStatus = !isReturned;
+      } else if (selectedStatus === 'Credit') {
+        const isCashBill =
+          Boolean(row.walk_in_customer_name) ||
+          String(row.customer_name || '').toLowerCase().includes('walk-in') ||
+          String(row.customer_code || '').toUpperCase() === 'CUST-WALKIN' ||
+          String(row.customer_type || '').toUpperCase() === 'CASH';
+        matchesStatus = !isCashBill;
+      } else if (selectedStatus === 'Cash') {
+        const isCashBill =
+          Boolean(row.walk_in_customer_name) ||
+          String(row.customer_name || '').toLowerCase().includes('walk-in') ||
+          String(row.customer_code || '').toUpperCase() === 'CUST-WALKIN' ||
+          String(row.customer_type || '').toUpperCase() === 'CASH';
+        matchesStatus = isCashBill;
       }
 
       return matchesCity && matchesName && matchesInvoice && matchesStatus;
@@ -382,6 +392,56 @@ export default function InvoicesListPage({ defaultType }: InvoicesListPageProps 
     (currentPage - 1) * PAGE_SIZE,
     currentPage * PAGE_SIZE
   );
+
+  // Live sums computed strictly from filtered rows (separating Credit Notes / Returned from fresh billed totals)
+  const filteredTotals = useMemo(() => {
+    let matchedCount = filteredTableRows.length;
+    let totalBilled = 0;
+    let totalBalanceDue = 0;
+    let returnedImpact = 0;
+    let returnedCount = 0;
+
+    for (const row of filteredTableRows) {
+      const isCreditNote =
+        (row as any).invoice_type === 'CREDIT_NOTE' ||
+        String(row.invoice_number || '').startsWith('CN-') ||
+        Number(row.total_amount) < 0;
+
+      const rowReturns = Math.max(
+        0,
+        Number((row as any).total_returned_amount ?? (row as any).linked_returns_total ?? 0)
+      );
+
+      if (isCreditNote) {
+        returnedImpact += Math.abs(Number(row.total_amount || 0));
+        returnedCount += 1;
+      } else {
+        const netAmt = Number(row.total_amount || 0);
+        const paidAmt = Number(row.paid_amount || 0);
+        totalBilled += netAmt;
+        totalBalanceDue += Math.max(0, netAmt - paidAmt);
+        if (rowReturns > 0 || row.has_returns) {
+          returnedImpact += rowReturns;
+          returnedCount += 1;
+        }
+      }
+    }
+
+    return {
+      matchedCount,
+      totalBilled: Math.round(totalBilled * 100) / 100,
+      totalBalanceDue: Math.round(totalBalanceDue * 100) / 100,
+      returnedImpact: Math.round(returnedImpact * 100) / 100,
+      returnedCount,
+    };
+  }, [filteredTableRows]);
+
+  // Active (non-deleted) Credit Customers total unpaid market balance
+  const totalMarketOutstanding = useMemo(() => {
+    return customersList
+      .filter((c) => !c.is_deleted && c.is_active !== false && c.customer_type !== 'CASH')
+      .reduce((sum, c) => sum + Number(c.outstanding_balance ?? c.outstanding ?? 0), 0);
+  }, [customersList]);
 
   const formatCurrency = (val: string | number) => {
     return new Intl.NumberFormat('en-PK', {
@@ -579,7 +639,7 @@ export default function InvoicesListPage({ defaultType }: InvoicesListPageProps 
           availableCities={availableCities}
           availableNames={availableNames}
           availableInvoices={availableInvoices}
-          statusOptions={['All', 'Standard', 'Returned']}
+          statusOptions={['All', 'Credit', 'Cash', 'Returned']}
           showStatus={true}
           statusLabel="Status"
           showDate={true}
@@ -733,10 +793,25 @@ export default function InvoicesListPage({ defaultType }: InvoicesListPageProps 
                       </td>
                       <td className="px-6 py-4 whitespace-nowrap">
                         <div className="text-sm font-medium text-slate-900 flex items-center gap-1.5">
-                          <span>{invoice.walk_in_customer_name || invoice.customer_name}</span>
+                          {invoice.customer_id && !invoice.walk_in_customer_name && !(invoice as any).customer_deleted_permanent ? (
+                            <Link
+                              to={`/customers/${invoice.customer_id}`}
+                              className="hover:text-blue-600 hover:underline transition-colors"
+                              title="Open Customer Ledger & Credit History"
+                            >
+                              {invoice.customer_name}
+                            </Link>
+                          ) : (
+                            <span>{invoice.walk_in_customer_name || invoice.customer_name}</span>
+                          )}
                           {(invoice.walk_in_customer_name || invoice.customer_name?.toLowerCase().includes('walk-in')) && (
                             <span className="px-1.5 py-0.2 rounded text-[10px] font-semibold bg-slate-100 text-slate-600 border border-slate-200">
                               Walk-in
+                            </span>
+                          )}
+                          {Boolean((invoice as any).customer_is_deleted) && (
+                            <span className="px-1.5 py-0.2 rounded text-[10px] font-semibold bg-rose-50 text-rose-700 border border-rose-200">
+                              Deleted
                             </span>
                           )}
                         </div>
@@ -803,15 +878,29 @@ export default function InvoicesListPage({ defaultType }: InvoicesListPageProps 
                             </button>
                           )}
 
-                          <button
-                            onClick={() => handlePrintA4(invoice)}
-                            disabled={printingA4InvoiceId === invoice.id}
-                            className="inline-flex items-center gap-1 text-xs font-bold text-slate-800 bg-slate-100 hover:bg-slate-200 px-2.5 py-1.5 rounded-lg border border-slate-300 transition-all active:scale-95 shadow-2xs cursor-pointer disabled:opacity-50"
-                            title={isPos ? 'Print A4 Bill' : 'Print A4 Invoice'}
-                          >
-                            <Printer className="w-3.5 h-3.5 text-slate-700" />
-                            <span>{printingA4InvoiceId === invoice.id ? 'Loading…' : (isPos ? 'Print A4' : 'Print')}</span>
-                          </button>
+                          {canEditInvoices && (() => {
+                            const isEditLocked = isCreditNote || hasReturns;
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => !isEditLocked && handleOpenEdit(invoice)}
+                                disabled={isEditLocked}
+                                className={`inline-flex items-center gap-1 text-xs font-bold px-2.5 py-1.5 rounded-lg border transition-all shadow-2xs ${
+                                  isEditLocked
+                                    ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed opacity-70'
+                                    : 'text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border-indigo-200 active:scale-95 cursor-pointer'
+                                }`}
+                                title={isEditLocked ? 'Returned invoices cannot be edited' : 'Edit Sales Invoice'}
+                              >
+                                {isEditLocked ? (
+                                  <Lock className="w-3.5 h-3.5 text-slate-400" />
+                                ) : (
+                                  <Edit2 className="w-3.5 h-3.5 text-indigo-600" />
+                                )}
+                                <span>Edit</span>
+                              </button>
+                            );
+                          })()}
 
                           <button
                             onClick={() => handleOpenInvoice(invoice.id)}
@@ -839,6 +928,31 @@ export default function InvoicesListPage({ defaultType }: InvoicesListPageProps 
                 })
               )}
             </tbody>
+            {filteredTableRows.length > 0 && (
+              <tfoot className="sticky bottom-0 z-10 border-t-2 border-slate-300 bg-slate-50/95 backdrop-blur-xs">
+                <tr>
+                  <td colSpan={4} className="px-6 py-3.5 text-xs font-bold uppercase tracking-wider text-slate-700">
+                    Filtered Totals ({filteredTotals.matchedCount.toLocaleString()} {filteredTotals.matchedCount === 1 ? 'Invoice' : 'Invoices'})
+                    {filteredTotals.returnedImpact > 0 && (
+                      <span className="ml-3 inline-flex items-center px-2 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-200 normal-case font-semibold">
+                        Returns / CN: {formatCurrency(filteredTotals.returnedImpact)}
+                      </span>
+                    )}
+                  </td>
+                  <td className="px-6 py-3.5 whitespace-nowrap text-sm font-bold text-slate-900 tabular-nums">
+                    {formatCurrency(filteredTotals.totalBilled)}
+                  </td>
+                  {activeTab !== 'pos' && (
+                    <td className="px-6 py-3.5 whitespace-nowrap text-sm font-bold text-rose-700 tabular-nums">
+                      {formatCurrency(filteredTotals.totalBalanceDue)}
+                    </td>
+                  )}
+                  <td className="px-6 py-3.5 text-right text-xs font-semibold text-indigo-700 whitespace-nowrap">
+                    Market Outstanding: {formatCurrency(totalMarketOutstanding)}
+                  </td>
+                </tr>
+              </tfoot>
+            )}
           </table>
         </div>
 
@@ -857,6 +971,7 @@ export default function InvoicesListPage({ defaultType }: InvoicesListPageProps 
           setIsModalOpen(false);
           setUseClassicModal(false);
           setResumedHeldData(null);
+          setEditModalInvoice(null);
         };
         const handleInvoiceModalSuccess = async (
           createdInvoice?: any,
@@ -865,6 +980,7 @@ export default function InvoicesListPage({ defaultType }: InvoicesListPageProps 
           setIsModalOpen(false);
           setUseClassicModal(false);
           setResumedHeldData(null);
+          setEditModalInvoice(null);
           refetch();
           refetchHeldOrders();
           if (createdInvoice) {
@@ -895,6 +1011,7 @@ export default function InvoicesListPage({ defaultType }: InvoicesListPageProps 
           <InvoicePOSModal
             isOpen={isModalOpen}
             initialHeldData={resumedHeldData}
+            editInvoice={editModalInvoice}
             onHeldDataConsumed={() => setResumedHeldData(null)}
             onSwitchToClassic={() => setUseClassicModal(true)}
             onClose={handleInvoiceModalClose}

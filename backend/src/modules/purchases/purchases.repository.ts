@@ -51,9 +51,11 @@ export async function generateNextDebitNoteNumber(trx: Knex.Transaction | Knex =
 export async function findAllPurchaseInvoices(query: PurchaseInvoiceQuery) {
   const { page, limit, search, city, status, supplier_id, startDate, endDate, created_by, invoice_type } = query;
   const offset = (page - 1) * limit;
+  const hasSuppSnap = await db.schema.hasColumn('purchase_invoices', 'supplier_name_snapshot');
+  const hasSuppIsDeleted = await db.schema.hasColumn('suppliers', 'is_deleted');
 
   const baseQuery = db('purchase_invoices')
-    .join('suppliers', 'purchase_invoices.supplier_id', 'suppliers.id')
+    .leftJoin('suppliers', 'purchase_invoices.supplier_id', 'suppliers.id')
     .leftJoin('users as u', 'purchase_invoices.created_by', 'u.id')
     .leftJoin('roles as r', 'u.role_id', 'r.id')
     .modify((qb: Knex.QueryBuilder) => {
@@ -71,9 +73,17 @@ export async function findAllPurchaseInvoices(query: PurchaseInvoiceQuery) {
           inner
             .whereILike('purchase_invoices.invoice_number', `%${search}%`)
             .orWhereILike('suppliers.name', `%${search}%`);
+          if (hasSuppSnap) {
+            inner.orWhereILike('purchase_invoices.supplier_name_snapshot', `%${search}%`);
+          }
         });
       }
-      if (city) qb.whereILike('suppliers.city', `%${city}%`);
+      if (city) {
+        qb.where((inner: Knex.QueryBuilder) => {
+          inner.whereILike('suppliers.city', `%${city}%`);
+          if (hasSuppSnap) inner.orWhereILike('purchase_invoices.supplier_city_snapshot', `%${city}%`);
+        });
+      }
       if (status) qb.where('purchase_invoices.status', status);
       if (supplier_id) qb.where('purchase_invoices.supplier_id', supplier_id);
       if (startDate) qb.where('purchase_invoices.date', '>=', startDate);
@@ -87,10 +97,23 @@ export async function findAllPurchaseInvoices(query: PurchaseInvoiceQuery) {
     .clone()
     .select(
       'purchase_invoices.*',
-      'suppliers.name as supplier_name',
-      'suppliers.code as supplier_code',
-      'suppliers.city as city',
-      'suppliers.city as supplier_city',
+      hasSuppSnap
+        ? db.raw("COALESCE(suppliers.name, purchase_invoices.supplier_name_snapshot, 'Deleted Party') as supplier_name")
+        : 'suppliers.name as supplier_name',
+      hasSuppSnap
+        ? db.raw("COALESCE(suppliers.code, purchase_invoices.supplier_code_snapshot, '—') as supplier_code")
+        : 'suppliers.code as supplier_code',
+      hasSuppSnap
+        ? db.raw('COALESCE(suppliers.city, purchase_invoices.supplier_city_snapshot) as city')
+        : 'suppliers.city as city',
+      hasSuppSnap
+        ? db.raw('COALESCE(suppliers.city, purchase_invoices.supplier_city_snapshot) as supplier_city')
+        : 'suppliers.city as supplier_city',
+      hasSuppIsDeleted && hasSuppSnap
+        ? db.raw('COALESCE(suppliers.is_deleted, purchase_invoices.supplier_deleted_permanent, false) as supplier_is_deleted')
+        : hasSuppIsDeleted
+          ? db.raw('COALESCE(suppliers.is_deleted, false) as supplier_is_deleted')
+          : db.raw('false as supplier_is_deleted'),
       'u.name as created_by_name',
       'r.name as created_by_role'
     )
@@ -254,17 +277,30 @@ export async function findAllPurchaseInvoices(query: PurchaseInvoiceQuery) {
 }
 
 export async function findPurchaseInvoiceById(id: string) {
+  const hasSuppSnap = await db.schema.hasColumn('purchase_invoices', 'supplier_name_snapshot');
+  const hasSuppIsDeleted = await db.schema.hasColumn('suppliers', 'is_deleted');
   const invoice = await db('purchase_invoices as pi')
-    .join('suppliers as s', 'pi.supplier_id', 's.id')
+    .leftJoin('suppliers as s', 'pi.supplier_id', 's.id')
     .leftJoin('users as u', 'pi.created_by', 'u.id')
     .leftJoin('roles as r', 'u.role_id', 'r.id')
     .where('pi.id', id)
     .select(
       'pi.*',
-      's.name as supplier_name',
-      's.code as supplier_code',
+      hasSuppSnap
+        ? db.raw("COALESCE(s.name, pi.supplier_name_snapshot, 'Deleted Party') as supplier_name")
+        : 's.name as supplier_name',
+      hasSuppSnap
+        ? db.raw("COALESCE(s.code, pi.supplier_code_snapshot, '—') as supplier_code")
+        : 's.code as supplier_code',
       's.phone as supplier_phone',
-      's.city as supplier_city',
+      hasSuppSnap
+        ? db.raw('COALESCE(s.city, pi.supplier_city_snapshot) as supplier_city')
+        : 's.city as supplier_city',
+      hasSuppIsDeleted && hasSuppSnap
+        ? db.raw('COALESCE(s.is_deleted, pi.supplier_deleted_permanent, false) as supplier_is_deleted')
+        : hasSuppIsDeleted
+          ? db.raw('COALESCE(s.is_deleted, false) as supplier_is_deleted')
+          : db.raw('false as supplier_is_deleted'),
       'u.name as created_by_name',
       'r.name as created_by_role'
     )

@@ -17,6 +17,10 @@ export interface CustomerRow {
   credit_limit: number;
   opening_balance: number;
   is_active: boolean;
+  is_deleted?: boolean;
+  deleted_at?: Date | string | null;
+  deleted_by?: string | null;
+  deleted_snapshot?: any | null;
   notes: string | null;
   ledger_note?: string | null;
   ledgerNote?: string | null;
@@ -242,8 +246,9 @@ export async function findAllCustomers(query: CustomerQuery): Promise<{
   rows: CustomerWithBalance[];
   total: number;
 }> {
-  const { page, limit, search, city, customer_type, region, is_active } = query;
+  const { page, limit, search, city, customer_type, region, is_active, is_deleted } = query;
   const offset = (page - 1) * limit;
+  const hasIsDeletedCol = await db.schema.hasColumn('customers', 'is_deleted');
 
   const baseQuery = db('customers').modify((qb) => {
     if (search) {
@@ -255,10 +260,26 @@ export async function findAllCustomers(query: CustomerQuery): Promise<{
       });
     }
     if (city) qb.whereILike('customers.city', `%${city}%`);
-    if (customer_type) qb.where({ 'customers.customer_type': customer_type });
+    if (customer_type && !is_deleted) qb.where({ 'customers.customer_type': customer_type });
     if (region) qb.where({ 'customers.region': region });
-    if (is_active !== undefined) qb.where({ 'customers.is_active': is_active });
-    else qb.where({ 'customers.is_active': true });
+
+    if (hasIsDeletedCol) {
+      if (is_deleted === true) {
+        qb.where({ 'customers.is_deleted': true });
+      } else if (is_deleted === false || is_deleted === undefined) {
+        qb.where({ 'customers.is_deleted': false });
+        if (is_active !== undefined) qb.where({ 'customers.is_active': is_active });
+        else qb.where({ 'customers.is_active': true });
+      }
+    } else {
+      if (is_deleted === true) {
+        qb.where({ 'customers.is_active': false });
+      } else if (is_active !== undefined) {
+        qb.where({ 'customers.is_active': is_active });
+      } else {
+        qb.where({ 'customers.is_active': true });
+      }
+    }
   });
 
   const [{ count }] = await baseQuery.clone().count<[{ count: string }]>('customers.id as count');
@@ -268,7 +289,10 @@ export async function findAllCustomers(query: CustomerQuery): Promise<{
   const rawCustomers = await baseQuery
     .clone()
     .select('customers.*')
-    .orderBy('customers.name', 'asc')
+    .orderBy(
+      is_deleted ? (hasIsDeletedCol ? 'customers.deleted_at' : 'customers.updated_at') : 'customers.name',
+      is_deleted ? 'desc' : 'asc'
+    )
     .limit(limit)
     .offset(offset);
 
@@ -276,6 +300,10 @@ export async function findAllCustomers(query: CustomerQuery): Promise<{
     rawCustomers.map(async (customer: any) => {
       const details = await computeCustomerNetBalance(customer.id);
       const net_lifetime_volume_kg = await computeNetLifetimeVolumeKg(customer.id);
+      const parsedSnapshot =
+        typeof customer.deleted_snapshot === 'string'
+          ? (() => { try { return JSON.parse(customer.deleted_snapshot); } catch { return null; } })()
+          : (customer.deleted_snapshot ?? null);
 
       return {
         id: customer.id,
@@ -290,6 +318,10 @@ export async function findAllCustomers(query: CustomerQuery): Promise<{
         credit_limit: Number(customer.credit_limit || 0),
         opening_balance: Number(customer.opening_balance || 0),
         is_active: customer.is_active,
+        is_deleted: Boolean(customer.is_deleted),
+        deleted_at: customer.deleted_at ?? null,
+        deleted_by: customer.deleted_by ?? null,
+        deleted_snapshot: parsedSnapshot,
         notes: customer.notes ?? null,
         ledger_note: customer.ledger_note ?? null,
         ledgerNote: customer.ledger_note ?? null,
@@ -470,16 +502,120 @@ export async function updateCustomerLedgerNote(
 }
 
 /**
- * Soft-delete: set is_active = false.
- * Hard deletes are blocked — customers may have financial history.
+ * Soft-delete: mark is_deleted = true, is_active = false, store deleted_at, deleted_by, and snapshot.
+ * Hard deletes require explicit Owner-only permanent delete endpoint.
  */
-export async function softDeleteCustomer(id: string): Promise<boolean> {
-  const existing = await db('customers').where({ id }).first();
-  if (existing?.name === 'Walk-in Cash Customer') {
+export async function softDeleteCustomer(id: string, actorLabel = 'System'): Promise<CustomerWithBalance | undefined> {
+  const existing = await db('customers').where({ id }).first<CustomerRow>();
+  if (!existing) return undefined;
+  if (existing.name === 'Walk-in Cash Customer') {
     throw new ValidationError("Cannot delete 'Walk-in Cash Customer'");
   }
-  const count = await db('customers').where({ id }).update({ is_active: false, updated_at: new Date() });
-  return count > 0;
+
+  const details = await computeCustomerNetBalance(id);
+  const snapshot = {
+    code: existing.code,
+    name: existing.name,
+    city: existing.city ?? null,
+    phone: existing.phone ?? null,
+    outstandingAtDelete: details.outstanding_balance,
+    advanceAtDelete: details.advance_credit,
+  };
+
+  const hasIsDeletedCol = await db.schema.hasColumn('customers', 'is_deleted');
+  const updatePayload: Record<string, any> = {
+    is_active: false,
+    updated_at: new Date(),
+  };
+  if (hasIsDeletedCol) {
+    updatePayload.is_deleted = true;
+    updatePayload.deleted_at = new Date();
+    updatePayload.deleted_by = actorLabel;
+    updatePayload.deleted_snapshot = JSON.stringify(snapshot);
+  }
+
+  await db('customers').where({ id }).update(updatePayload);
+  return findCustomerById(id);
+}
+
+export async function restoreCustomer(id: string): Promise<CustomerWithBalance | undefined> {
+  const existing = await db('customers').where({ id }).first<CustomerRow>();
+  if (!existing) return undefined;
+
+  const hasIsDeletedCol = await db.schema.hasColumn('customers', 'is_deleted');
+  const updatePayload: Record<string, any> = {
+    is_active: true,
+    updated_at: new Date(),
+  };
+  if (hasIsDeletedCol) {
+    updatePayload.is_deleted = false;
+    updatePayload.deleted_at = null;
+    updatePayload.deleted_by = null;
+    updatePayload.deleted_snapshot = null;
+  }
+
+  await db('customers').where({ id }).update(updatePayload);
+  return findCustomerById(id);
+}
+
+export async function permanentDeleteCustomer(id: string): Promise<boolean> {
+  return db.transaction(async (trx) => {
+    const existing = await trx('customers').where({ id }).first<CustomerRow>();
+    if (!existing) return false;
+    if (existing.name === 'Walk-in Cash Customer') {
+      throw new ValidationError("Cannot delete 'Walk-in Cash Customer'");
+    }
+
+    const hasSalesSnap = await trx.schema.hasColumn('sales_invoices', 'customer_name_snapshot');
+    if (hasSalesSnap) {
+      await trx('sales_invoices')
+        .where({ customer_id: id })
+        .update({
+          customer_code_snapshot: existing.code,
+          customer_name_snapshot: existing.name,
+          customer_city_snapshot: existing.city ?? null,
+          customer_deleted_permanent: true,
+          customer_id: null,
+        });
+    }
+
+    const hasPaySnap = await trx.schema.hasColumn('customer_payments', 'customer_name_snapshot');
+    if (hasPaySnap) {
+      await trx('customer_payments')
+        .where({ customer_id: id })
+        .update({
+          customer_code_snapshot: existing.code,
+          customer_name_snapshot: existing.name,
+          customer_city_snapshot: existing.city ?? null,
+          customer_deleted_permanent: true,
+          customer_id: null,
+        });
+    }
+
+    const hasSuppContraCol = await trx.schema.hasColumn('supplier_payments', 'contra_customer_id');
+    if (hasSuppContraCol) {
+      await trx('supplier_payments')
+        .where({ contra_customer_id: id })
+        .update({
+          counterparty_name: existing.name,
+          counterparty_city: existing.city ?? null,
+          contra_customer_id: null,
+        });
+    }
+
+    const hasNotesTable = await trx.schema.hasTable('party_ledger_notes');
+    if (hasNotesTable) {
+      await trx('party_ledger_notes').where({ entity_type: 'customer', entity_id: id }).del();
+    }
+
+    const hasPdcsTable = await trx.schema.hasTable('incoming_pdcs');
+    if (hasPdcsTable) {
+      await trx('incoming_pdcs').where({ customer_id: id }).del();
+    }
+
+    const count = await trx('customers').where({ id }).del();
+    return count > 0;
+  });
 }
 
 export interface StatementEntry {

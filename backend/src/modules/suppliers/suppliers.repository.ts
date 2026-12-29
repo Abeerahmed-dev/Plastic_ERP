@@ -16,6 +16,10 @@ export interface SupplierRow {
   payment_terms: number;
   opening_payable: number;
   is_active: boolean;
+  is_deleted?: boolean;
+  deleted_at?: Date | string | null;
+  deleted_by?: string | null;
+  deleted_snapshot?: any | null;
   notes: string | null;
   ledger_note?: string | null;
   ledgerNote?: string | null;
@@ -240,8 +244,9 @@ export async function findAllSuppliers(query: SupplierQuery): Promise<{
   rows: SupplierWithBalance[];
   total: number;
 }> {
-  const { page, limit, search, city, region, is_active } = query;
+  const { page, limit, search, city, region, is_active, is_deleted } = query;
   const offset = (page - 1) * limit;
+  const hasIsDeletedCol = await db.schema.hasColumn('suppliers', 'is_deleted');
 
   const baseQuery = db('suppliers').modify((qb) => {
     if (search) {
@@ -254,8 +259,24 @@ export async function findAllSuppliers(query: SupplierQuery): Promise<{
     }
     if (city) qb.whereILike('city', `%${city}%`);
     if (region) qb.where({ region });
-    if (is_active !== undefined) qb.where({ is_active });
-    else qb.where({ is_active: true });
+
+    if (hasIsDeletedCol) {
+      if (is_deleted === true) {
+        qb.where({ is_deleted: true });
+      } else if (is_deleted === false || is_deleted === undefined) {
+        qb.where({ is_deleted: false });
+        if (is_active !== undefined) qb.where({ is_active });
+        else qb.where({ is_active: true });
+      }
+    } else {
+      if (is_deleted === true) {
+        qb.where({ is_active: false });
+      } else if (is_active !== undefined) {
+        qb.where({ is_active });
+      } else {
+        qb.where({ is_active: true });
+      }
+    }
   });
 
   const [{ count }] = await baseQuery.clone().count<[{ count: string }]>('id as count');
@@ -264,15 +285,27 @@ export async function findAllSuppliers(query: SupplierQuery): Promise<{
   const rows = await baseQuery
     .clone()
     .select('*')
-    .orderBy('name', 'asc')
+    .orderBy(
+      is_deleted ? (hasIsDeletedCol ? 'deleted_at' : 'updated_at') : 'name',
+      is_deleted ? 'desc' : 'asc'
+    )
     .limit(limit)
     .offset(offset);
 
   const withBalance: SupplierWithBalance[] = await Promise.all(
-    rows.map(async (r: SupplierRow) => {
+    rows.map(async (r: any) => {
       const details = await computeSupplierNetBalance(r.id);
+      const parsedSnapshot =
+        typeof r.deleted_snapshot === 'string'
+          ? (() => { try { return JSON.parse(r.deleted_snapshot); } catch { return null; } })()
+          : (r.deleted_snapshot ?? null);
+
       return {
         ...r,
+        is_deleted: Boolean(r.is_deleted),
+        deleted_at: r.deleted_at ?? null,
+        deleted_by: r.deleted_by ?? null,
+        deleted_snapshot: parsedSnapshot,
         ledger_note: r.ledger_note ?? null,
         ledgerNote: r.ledger_note ?? null,
         total_billed_liability: details.total_billed_liability,
@@ -424,9 +457,106 @@ export async function updateSupplierLedgerNote(
   return findSupplierById(id);
 }
 
-export async function softDeleteSupplier(id: string): Promise<boolean> {
-  const count = await db('suppliers').where({ id }).update({ is_active: false, updated_at: new Date() });
-  return count > 0;
+export async function softDeleteSupplier(id: string, actorLabel = 'System'): Promise<SupplierWithBalance | undefined> {
+  const existing = await db('suppliers').where({ id }).first<SupplierRow>();
+  if (!existing) return undefined;
+
+  const details = await computeSupplierNetBalance(id);
+  const snapshot = {
+    code: existing.code,
+    name: existing.name,
+    city: existing.city ?? null,
+    phone: existing.phone ?? null,
+    outstandingAtDelete: details.outstanding_payable,
+    advanceAtDelete: details.advance_payable,
+  };
+
+  const hasIsDeletedCol = await db.schema.hasColumn('suppliers', 'is_deleted');
+  const updatePayload: Record<string, any> = {
+    is_active: false,
+    updated_at: new Date(),
+  };
+  if (hasIsDeletedCol) {
+    updatePayload.is_deleted = true;
+    updatePayload.deleted_at = new Date();
+    updatePayload.deleted_by = actorLabel;
+    updatePayload.deleted_snapshot = JSON.stringify(snapshot);
+  }
+
+  await db('suppliers').where({ id }).update(updatePayload);
+  return findSupplierById(id);
+}
+
+export async function restoreSupplier(id: string): Promise<SupplierWithBalance | undefined> {
+  const existing = await db('suppliers').where({ id }).first<SupplierRow>();
+  if (!existing) return undefined;
+
+  const hasIsDeletedCol = await db.schema.hasColumn('suppliers', 'is_deleted');
+  const updatePayload: Record<string, any> = {
+    is_active: true,
+    updated_at: new Date(),
+  };
+  if (hasIsDeletedCol) {
+    updatePayload.is_deleted = false;
+    updatePayload.deleted_at = null;
+    updatePayload.deleted_by = null;
+    updatePayload.deleted_snapshot = null;
+  }
+
+  await db('suppliers').where({ id }).update(updatePayload);
+  return findSupplierById(id);
+}
+
+export async function permanentDeleteSupplier(id: string): Promise<boolean> {
+  return db.transaction(async (trx) => {
+    const existing = await trx('suppliers').where({ id }).first<SupplierRow>();
+    if (!existing) return false;
+
+    const hasPurchSnap = await trx.schema.hasColumn('purchase_invoices', 'supplier_name_snapshot');
+    if (hasPurchSnap) {
+      await trx('purchase_invoices')
+        .where({ supplier_id: id })
+        .update({
+          supplier_code_snapshot: existing.code,
+          supplier_name_snapshot: existing.name,
+          supplier_city_snapshot: existing.city ?? null,
+          supplier_deleted_permanent: true,
+          supplier_id: null,
+        });
+    }
+
+    const hasPaySnap = await trx.schema.hasColumn('supplier_payments', 'supplier_name_snapshot');
+    if (hasPaySnap) {
+      await trx('supplier_payments')
+        .where({ supplier_id: id })
+        .update({
+          supplier_code_snapshot: existing.code,
+          supplier_name_snapshot: existing.name,
+          supplier_city_snapshot: existing.city ?? null,
+          supplier_deleted_permanent: true,
+          supplier_id: null,
+        });
+    }
+
+    const hasCustContraCol = await trx.schema.hasColumn('customer_payments', 'contra_supplier_id');
+    if (hasCustContraCol) {
+      await trx('customer_payments')
+        .where({ contra_supplier_id: id })
+        .update({
+          counterparty_name: existing.name,
+          counterparty_city: existing.city ?? null,
+          contra_supplier_id: null,
+        });
+    }
+
+    const hasNotesTable = await trx.schema.hasTable('party_ledger_notes');
+    if (hasNotesTable) {
+      await trx('party_ledger_notes').where({ entity_type: 'supplier', entity_id: id }).del();
+    }
+
+    const count = await trx('suppliers').where({ id }).del();
+    return count > 0;
+  });
 }
 
 export async function getSupplierStatement(id: string): Promise<SupplierLedgerEntry[]> {

@@ -48,8 +48,29 @@ export async function updateSupplierController(req: Request, res: Response, next
 
 export async function deleteSupplierController(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
-    await suppliersService.deactivateSupplier(req.params.id);
-    res.json(ok({ deleted: true, message: 'Supplier deactivated successfully' }));
+    const actorName = req.user?.name || req.user?.email || 'User';
+    const actorRole = req.user?.roleName || '';
+    const actorLabel = actorRole ? `${actorName} (${actorRole})` : actorName;
+    const supplier = await suppliersService.deactivateSupplier(req.params.id, actorLabel);
+    res.json(ok({ deleted: true, message: 'Party moved to Deleted archive', supplier }));
+  } catch (error: any) {
+    next(error);
+  }
+}
+
+export async function restoreSupplierController(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const supplier = await suppliersService.restoreSupplier(req.params.id);
+    res.status(200).json(ok(supplier));
+  } catch (error: any) {
+    next(error);
+  }
+}
+
+export async function permanentDeleteSupplierController(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    await suppliersService.permanentDeleteSupplier(req.params.id);
+    res.status(200).json(ok({ deleted: true, message: 'Party permanently deleted' }));
   } catch (error: any) {
     next(error);
   }

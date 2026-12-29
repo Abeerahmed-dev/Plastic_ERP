@@ -82,10 +82,22 @@ interface InvoicePOSModalProps {
   initialHeldData?: POSHeldOrder | null;
   onHeldDataConsumed?: () => void;
   onSwitchToClassic?: () => void;
+  editInvoice?: any | null;
 }
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 const deepClone = <T,>(value: T): T => JSON.parse(JSON.stringify(value));
+
+function toLocalYMDString(dateStr?: string | null): string {
+  if (!dateStr) return getLocalDateString();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(String(dateStr).trim())) return String(dateStr).trim();
+  const parsed = new Date(dateStr);
+  if (Number.isNaN(parsed.getTime())) return getLocalDateString();
+  const y = parsed.getFullYear();
+  const m = String(parsed.getMonth() + 1).padStart(2, '0');
+  const d = String(parsed.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
 
 export const InvoicePOSModal = ({
   isOpen,
@@ -93,9 +105,16 @@ export const InvoicePOSModal = ({
   onSuccess,
   initialHeldData,
   onHeldDataConsumed,
+  editInvoice,
 }: InvoicePOSModalProps) => {
   const qc = useQueryClient();
   const { user } = useAuthStore();
+  const isEditMode = Boolean(editInvoice);
+  const [editLoading, setEditLoading] = useState(false);
+  const [editOriginalCustomerId, setEditOriginalCustomerId] = useState('');
+  const [editAlreadyPaid, setEditAlreadyPaid] = useState(0);
+  const [editOriginalItems, setEditOriginalItems] = useState<Array<{ product_id: string; net_kg: number }>>([]);
+  const [isUpdatingEdit, setIsUpdatingEdit] = useState(false);
 
   const [invoiceMode, setInvoiceMode] = useState<'CREDIT' | 'CASH'>('CREDIT');
   const [selectedCustomerId, setSelectedCustomerId] = useState('');
@@ -257,8 +276,15 @@ export const InvoicePOSModal = ({
     queryKey: ['additional-charges'],
     queryFn: () => settingsService.getAdditionalCharges(),
   });
-  const slipChargesNum = round2(Math.max(0, Number(additionalCharges?.slip_charges ?? 2)));
+  const slipChargesNum = isEditMode
+    ? round2(Math.max(0, Number(slipCharges) || 0))
+    : round2(Math.max(0, Number(additionalCharges?.slip_charges ?? 2)));
   const total = Math.max(0, round2(subtotal - discountNum)) + deliveryChargeNum + slipChargesNum;
+  const editBelowPaidError =
+    isEditMode &&
+    !isCashCustomer &&
+    selectedCustomerId === editOriginalCustomerId &&
+    total + 0.001 < editAlreadyPaid;
 
   const cartUnitTotals = useMemo(
     () =>
@@ -864,11 +890,119 @@ export const InvoicePOSModal = ({
       applyResumedHeldInvoice(deepClone(initialHeldData));
       onHeldDataConsumed?.();
       focusField('pos-invoice-customer-combobox');
+    } else if (freshlyOpened && editInvoice) {
+      resetInvoiceFormState();
+      const hydrateEdit = (detail: any) => {
+        const isCashOrder =
+          Boolean(detail.walk_in_customer_name) ||
+          String(detail.customer_type || '').toUpperCase() === 'CASH' ||
+          ['CUST-WALKIN', 'WALK-IN'].includes(String(detail.customer_code || '').toUpperCase()) ||
+          String(detail.customer_name || '').toLowerCase().includes('walk-in') ||
+          String(detail.invoice_number || '').startsWith('POS-');
+        setInvoiceMode(isCashOrder ? 'CASH' : 'CREDIT');
+        setSelectedCustomerId(detail.customer_id || '');
+        setEditOriginalCustomerId(detail.customer_id || '');
+        setWalkInName(detail.walk_in_customer_name || '');
+        setInvoiceDate(toLocalYMDString(detail.date || detail.created_at));
+        setDiscount(Number(detail.discount || 0));
+        setDeliveryCharge(Number(detail.delivery_charge ?? detail.delivery_charges ?? 0));
+        setSlipCharges(Number(detail.slip_charges || 0));
+        setNotes(detail.notes || '');
+        setTransport(detail.transport || '');
+        setEditAlreadyPaid(round2(Number(detail.paid_amount ?? detail.amount_paid ?? 0)));
+
+        // Hydrate Cash Settlement method/bank/splits/direct-to-supplier when editing
+        const linkedPmts: any[] = Array.isArray(detail.payments) ? detail.payments : [];
+        if (linkedPmts.length > 1) {
+          setIsSplitPayment(true);
+          setSplitRows(
+            linkedPmts.map((p: any) => ({
+              payment_account_id: p.payment_method === 'DIRECT_TO_SUPPLIER'
+                ? 'DIRECT_TO_SUPPLIER'
+                : p.bank_account_id
+                  ? String(p.bank_account_id)
+                  : 'CASH_DRAWER',
+              amount: Number(p.amount || 0),
+            }))
+          );
+          setSelectedSupplierId('');
+        } else if (linkedPmts.length === 1) {
+          const p = linkedPmts[0];
+          setIsSplitPayment(false);
+          if (String(p.payment_method || '').toUpperCase() === 'DIRECT_TO_SUPPLIER') {
+            setPaymentAccountId('DIRECT_TO_SUPPLIER');
+            setSelectedSupplierId(p.contra_supplier_id || detail.supplier_id || '');
+          } else if (p.bank_account_id) {
+            setPaymentAccountId(String(p.bank_account_id));
+            setSelectedSupplierId('');
+          } else {
+            setPaymentAccountId('CASH_DRAWER');
+            setSelectedSupplierId('');
+          }
+        } else {
+          setIsSplitPayment(false);
+          const fallbackMethod = String(detail.payment_method || '').toUpperCase();
+          if (fallbackMethod === 'DIRECT_TO_SUPPLIER') {
+            setPaymentAccountId('DIRECT_TO_SUPPLIER');
+            setSelectedSupplierId(detail.supplier_id || '');
+          } else {
+            setPaymentAccountId(detail.bank_account_id ? String(detail.bank_account_id) : 'CASH_DRAWER');
+            setSelectedSupplierId('');
+          }
+        }
+
+        const rawItems = Array.isArray(detail.items) ? detail.items : [];
+        setEditOriginalItems(
+          rawItems.map((it: any) => ({
+            product_id: it.product_id,
+            net_kg: Number(it.net_kg_processed ?? it.quantity ?? 0),
+          }))
+        );
+        const restoredCart: WholesaleCartItem[] = rawItems
+          .filter((it: any) => Boolean(it.product_id))
+          .map((it: any) => {
+            const matchedProd = products.find((p) => p.id === it.product_id);
+            const qty = Number(it.quantity) || 0;
+            const rate = Number(it.unit_price ?? it.price) || 0;
+            const lineTotal = Number(it.total_price ?? it.total) || round2(qty * rate);
+            return {
+              product_id: it.product_id,
+              name: matchedProd?.name || it.product_name || 'Product',
+              size: matchedProd?.size || it.size_variant || it.size || 'Standard',
+              unit: matchedProd ? getProductUnit(matchedProd) : it.selected_unit === 'PCS' ? 'PCS' : 'KG',
+              name_urdu: matchedProd?.name_urdu || it.product_name_urdu || null,
+              category: matchedProd?.category_name || matchedProd?.category || '',
+              stock_kg: Number(matchedProd?.total_stock_kg ?? matchedProd?.current_stock ?? 0),
+              quantity: qty,
+              unit_price: rate,
+              total: lineTotal,
+            };
+          });
+        setCart(restoredCart);
+      };
+
+      if (editInvoice.is_offline_pending || (Array.isArray(editInvoice.items) && editInvoice.items.length > 0)) {
+        hydrateEdit(editInvoice);
+      } else {
+        setEditLoading(true);
+        invoicesService
+          .getInvoice(editInvoice.id)
+          .then((detail) => hydrateEdit(detail))
+          .catch((err) => {
+            console.error('Failed to load invoice for edit:', err);
+            toast.error('Failed to load invoice details');
+            onClose();
+          })
+          .finally(() => setEditLoading(false));
+      }
     } else if (freshlyOpened && !initialHeldData) {
+      setEditOriginalCustomerId('');
+      setEditAlreadyPaid(0);
+      setEditOriginalItems([]);
       resetInvoiceFormState();
       focusField('pos-invoice-customer-combobox');
     }
-  }, [isOpen, initialHeldData]);
+  }, [isOpen, initialHeldData, editInvoice]);
 
   const buildOfflinePrintableInvoice = (cleanData: any, offlineId: string, localBillNo: string) => {
     const resolvedWalkIn = cleanData.walk_in_customer_name || null;
@@ -1253,6 +1387,95 @@ export const InvoicePOSModal = ({
         }),
       };
 
+      if (isEditMode && editInvoice) {
+        if (editBelowPaidError) {
+          toast.error(`New Grand Total (Rs. ${total.toLocaleString()}) cannot be less than Already Paid Amount (Rs. ${editAlreadyPaid.toLocaleString()}).`);
+          return;
+        }
+        setIsUpdatingEdit(true);
+        try {
+          if (editInvoice.is_offline_pending) {
+            await offlineVaultService.updateOfflineInvoice(editInvoice.id, {
+              customer_id: cleanData.customer_id,
+              customer_name: cleanData.walk_in_customer_name || selectedCustomer?.name || editInvoice.customer_name,
+              walk_in_customer_name: cleanData.walk_in_customer_name ?? null,
+              discount: cleanData.discount,
+              delivery_charges: cleanData.delivery_charge,
+              subtotal,
+              total_amount: total,
+              items: cleanData.items,
+              payload: cleanData,
+            });
+            const printableUpdated = buildOfflinePrintableInvoice(
+              cleanData,
+              editInvoice.id,
+              editInvoice.invoice_number
+            );
+            toast.success('Offline invoice updated in local queue');
+            onSuccess(printableUpdated, printCopyMode);
+            onClose();
+            return;
+          }
+
+          const stockDeltaMap = new Map<string, number>();
+          for (const oi of editOriginalItems) {
+            if (oi.product_id) {
+              stockDeltaMap.set(oi.product_id, (stockDeltaMap.get(oi.product_id) || 0) + oi.net_kg);
+            }
+          }
+          for (const ni of cleanData.items) {
+            stockDeltaMap.set(ni.product_id, (stockDeltaMap.get(ni.product_id) || 0) - ni.quantity);
+          }
+          const stockDeltas = Array.from(stockDeltaMap.entries())
+            .filter(([, d]) => d !== 0)
+            .map(([product_id, delta_kg]) => ({ product_id, delta_kg }));
+
+          const updatedInvoice = await invoicesService.updateInvoice(
+            editInvoice.id,
+            {
+              customer_id: cleanData.customer_id || null,
+              walk_in_customer_name: cleanData.walk_in_customer_name || null,
+              date: cleanData.date,
+              discount: cleanData.discount,
+              delivery_charge: cleanData.delivery_charge,
+              slip_charges: cleanData.slip_charges,
+              transport: cleanData.transport || null,
+              notes: cleanData.notes || null,
+              payment_account_id: cleanData.payment_account_id || null,
+              payment_method: cleanData.payment_method || null,
+              supplier_id: cleanData.supplier_id || null,
+              payment_splits: cleanData.payment_splits || null,
+              items: cleanData.items,
+            },
+            stockDeltas
+          );
+
+          await invalidateSalesInvoiceQueries(qc);
+          await invalidateSupplierPaymentQueries(qc);
+          await Promise.all([
+            qc.invalidateQueries({ queryKey: ['reports'] }),
+            qc.invalidateQueries({ queryKey: ['bank-accounts'] }),
+            qc.invalidateQueries({ queryKey: ['cash-book'] }),
+          ]);
+          erpSyncBus.emit('invoice', { invoice: updatedInvoice });
+
+          if ((updatedInvoice as any)?._offline_queued) {
+            toast.info('Edit queued offline — will sync when connected');
+            onSuccess(
+              buildOfflinePrintableInvoice(cleanData, editInvoice.id, editInvoice.invoice_number),
+              printCopyMode
+            );
+          } else {
+            toast.success(`Invoice ${editInvoice.invoice_number} updated & reconciled!`);
+            onSuccess(updatedInvoice, printCopyMode);
+          }
+          onClose();
+          return;
+        } finally {
+          setIsUpdatingEdit(false);
+        }
+      }
+
       if (isEffectivelyOffline()) {
         await saveInvoiceOffline(cleanData, offlineId);
         return;
@@ -1414,10 +1637,14 @@ export const InvoicePOSModal = ({
             </div>
             <div className="min-w-0">
               <h2 className="text-sm sm:text-base font-bold text-white leading-tight truncate">
-                Create Sales Invoice
+                {isEditMode ? `Edit Sales Invoice — ${editInvoice?.invoice_number || ''}` : 'Create Sales Invoice'}
               </h2>
               <p className="text-[11px] text-amber-400/90 font-medium leading-none mt-0.5 truncate">
-                Strict KG Wholesale & Cash Billing Terminal
+                {editLoading
+                  ? 'Loading invoice line items...'
+                  : isEditMode
+                    ? 'Atomic Stock & Ledger Reversal • Save and Print'
+                    : 'Strict KG Wholesale & Cash Billing Terminal'}
               </p>
             </div>
           </div>
@@ -1985,8 +2212,8 @@ export const InvoicePOSModal = ({
                   </div>
                 </div>
 
-                {/* Credit Mode: Wallet Advance Application */}
-                {!isCashCustomer && walletBalance > 0 && selectedCustomerId && (
+                {/* Credit Mode: Wallet Advance Application (Create mode only) */}
+                {!isEditMode && !isCashCustomer && walletBalance > 0 && selectedCustomerId && (
                   <div className="p-2 rounded-lg border border-amber-200 bg-amber-50/90 space-y-1">
                     <div className="flex items-center justify-between text-[11px] font-bold text-amber-900">
                       <span className="flex items-center gap-1">
@@ -2203,6 +2430,28 @@ export const InvoicePOSModal = ({
 
               {/* Pinned Bottom Totals + Print Copy Mode + Actions */}
               <div className="px-3 pb-2.5 pt-1.5 border-t border-slate-200 bg-white shrink-0 flex flex-col gap-1.5 dark:bg-[#0c101c] dark:border-[#1e2235]">
+                {isEditMode && (
+                  <div className="flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-300">
+                    <span>
+                      Already Paid:{' '}
+                      <strong className="text-slate-900 dark:text-white">
+                        Rs. {(isCashCustomer ? total : selectedCustomerId !== editOriginalCustomerId ? 0 : editAlreadyPaid).toLocaleString()}
+                      </strong>
+                    </span>
+                    <span>
+                      Balance Due:{' '}
+                      <strong className="text-rose-600">
+                        Rs. {Math.max(0, round2(total - (isCashCustomer ? total : selectedCustomerId !== editOriginalCustomerId ? 0 : editAlreadyPaid))).toLocaleString()}
+                      </strong>
+                    </span>
+                  </div>
+                )}
+                {editBelowPaidError && (
+                  <div className="rounded-lg bg-rose-50 border border-rose-200 px-2.5 py-1 text-[11px] font-semibold text-rose-700 flex items-center gap-1">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                    <span>Grand Total cannot be less than Already Paid (Rs. {editAlreadyPaid.toLocaleString()}).</span>
+                  </div>
+                )}
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-bold text-slate-800 dark:text-white">
                     Grand Total
@@ -2261,16 +2510,19 @@ export const InvoicePOSModal = ({
                     onClick={handleFinalizeSubmit}
                     disabled={
                       mutation.isPending ||
+                      isUpdatingEdit ||
+                      editLoading ||
                       isHolding ||
                       !isCartValid ||
+                      editBelowPaidError ||
                       (isCashCustomer && isSplitPayment && !isSplitBalanced)
                     }
                     className="col-span-8 py-2 rounded-xl bg-gradient-to-r from-amber-400 via-amber-500 to-amber-600 hover:from-amber-500 hover:to-amber-700 text-slate-950 font-bold text-xs sm:text-sm shadow-md shadow-amber-500/20 disabled:opacity-50 cursor-pointer flex items-center justify-center gap-1.5"
                   >
-                    {mutation.isPending ? (
+                    {mutation.isPending || isUpdatingEdit ? (
                       <>
                         <Loader2 className="w-4 h-4 animate-spin" />
-                        <span>Saving & Printing...</span>
+                        <span>Saving &amp; Printing...</span>
                       </>
                     ) : (
                       <>

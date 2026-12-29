@@ -1,6 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import * as invoicesService from './invoices.service';
-import { createInvoiceSchema, createSalesReturnSchema } from './invoices.schemas';
+import { createInvoiceSchema, createSalesReturnSchema, updateInvoiceSchema } from './invoices.schemas';
 import { createExchangeSchema } from '../exchanges/exchanges.schemas';
 import * as exchangesService from '../exchanges/exchanges.service';
 import { ok } from '../../shared/apiResponse';
@@ -85,6 +85,22 @@ export async function createInvoice(req: Request, res: Response, next: NextFunct
     const userId = req.user?.id;
     const invoice = await invoicesService.createInvoice(parsed.data, userId);
     res.status(201).json(ok(invoice));
+  } catch (error: any) {
+    next(error);
+  }
+}
+
+export async function updateInvoice(req: Request, res: Response, next: NextFunction) {
+  try {
+    const parsed = updateInvoiceSchema.safeParse(req.body);
+    if (!parsed.success) {
+      throw new ValidationError(parsed.error.errors.map((e) => e.message).join(', '));
+    }
+    const actorName = req.user?.name || req.user?.email || 'User';
+    const actorRole = (req.user?.roleName || (req.user as any)?.role || '').toUpperCase();
+    const actorLabel = actorRole ? `${actorName} (${actorRole})` : actorName;
+    const invoice = await invoicesService.updateInvoice(req.params.id, parsed.data, req.user?.id, actorLabel);
+    res.status(200).json(ok(invoice));
   } catch (error: any) {
     next(error);
   }

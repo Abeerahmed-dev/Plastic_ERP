@@ -14,7 +14,12 @@ export type LedgerActionType =
   | 'ADD_PARTY_NOTE'
   | 'UPDATE_PARTY_NOTE'
   | 'DELETE_PARTY_NOTE'
-  | 'UPDATE_INVOICE_NOTE';
+  | 'UPDATE_INVOICE_NOTE'
+  | 'SOFT_DELETE_CUSTOMER'
+  | 'RESTORE_CUSTOMER'
+  | 'SOFT_DELETE_SUPPLIER'
+  | 'RESTORE_SUPPLIER'
+  | 'UPDATE_SALES_INVOICE';
 
 export interface OfflineLedgerActionRecord {
   id: string;

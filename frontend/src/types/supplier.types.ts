@@ -1,3 +1,5 @@
+import type { DeletedEntitySnapshot } from './customer.types';
+
 export interface Supplier {
   id: string;
   code: string;
@@ -10,7 +12,12 @@ export interface Supplier {
   payment_terms: number;
   opening_payable: number;
   outstanding_payable: number;
+  advance_payable?: number;
   is_active: boolean;
+  is_deleted?: boolean;
+  deleted_at?: string | null;
+  deleted_by?: string | null;
+  deleted_snapshot?: DeletedEntitySnapshot | null;
   notes: string | null;
   ledger_note?: string | null;
   ledgerNote?: string | null;
@@ -45,4 +52,5 @@ export interface SupplierFilters {
   city?: string;
   region?: string;
   is_active?: boolean;
+  is_deleted?: boolean;
 }

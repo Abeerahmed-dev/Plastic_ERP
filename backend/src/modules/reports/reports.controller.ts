@@ -281,3 +281,74 @@ export async function getInventoryValuationController(
   }
 }
 
+export async function createOwnerCashInflowController(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> {
+  try {
+    const actorLabel = req.user?.name ? `${req.user.name} (Owner)` : 'Owner';
+    const data = await reportsService.createOwnerCashInflow(
+      {
+        amount: Number(req.body?.amount),
+        date: String(req.body?.date || ''),
+        category: String(req.body?.category || 'Opening Cash (Galla)'),
+        note: req.body?.note !== undefined ? String(req.body.note) : '',
+      },
+      req.user?.id,
+      actorLabel,
+    );
+    res.status(201).json(ok(data));
+  } catch (err: any) {
+    if (err?.statusCode) {
+      res.status(err.statusCode).json({ success: false, error: err.message });
+      return;
+    }
+    next(err);
+  }
+}
+
+export async function updateOwnerCashInflowController(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> {
+  try {
+    const actorLabel = req.user?.name ? `${req.user.name} (Owner)` : 'Owner';
+    const data = await reportsService.updateOwnerCashInflow(
+      String(req.params.id || ''),
+      {
+        amount: Number(req.body?.amount),
+        date: String(req.body?.date || ''),
+        category: String(req.body?.category || 'Opening Cash (Galla)'),
+        note: req.body?.note !== undefined ? String(req.body.note) : '',
+      },
+      actorLabel,
+    );
+    res.status(200).json(ok(data));
+  } catch (err: any) {
+    if (err?.statusCode) {
+      res.status(err.statusCode).json({ success: false, error: err.message });
+      return;
+    }
+    next(err);
+  }
+}
+
+export async function deleteOwnerCashInflowController(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> {
+  try {
+    const data = await reportsService.deleteOwnerCashInflow(String(req.params.id || ''));
+    res.status(200).json(ok(data));
+  } catch (err: any) {
+    if (err?.statusCode) {
+      res.status(err.statusCode).json({ success: false, error: err.message });
+      return;
+    }
+    next(err);
+  }
+}
+

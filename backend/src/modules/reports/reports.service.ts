@@ -61,4 +61,13 @@ export const reportsService = {
   getInventoryValuationReport: async () => {
     return repo.getInventoryValuationReport();
   },
+  createOwnerCashInflow: async (data: repo.OwnerCashInflowInput, userId?: string, actorLabel?: string) => {
+    return repo.createOwnerCashInflow(data, userId, actorLabel);
+  },
+  updateOwnerCashInflow: async (id: string, data: repo.OwnerCashInflowInput, actorLabel?: string) => {
+    return repo.updateOwnerCashInflow(id, data, actorLabel);
+  },
+  deleteOwnerCashInflow: async (id: string) => {
+    return repo.deleteOwnerCashInflow(id);
+  },
 };

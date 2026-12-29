@@ -412,7 +412,14 @@ export default function PurchasesListPage() {
                         </div>
                       </td>
                       <td className="px-6 py-4 whitespace-nowrap">
-                        <div className="text-sm font-medium text-slate-900">{inv.supplier_name || 'Unknown'}</div>
+                        <div className="text-sm font-medium text-slate-900 flex items-center gap-1.5">
+                          <span>{inv.supplier_name || 'Unknown'}</span>
+                          {Boolean((inv as any).supplier_is_deleted) && (
+                            <span className="px-1.5 py-0.2 rounded text-[10px] font-semibold bg-rose-50 text-rose-700 border border-rose-200">
+                              Deleted
+                            </span>
+                          )}
+                        </div>
                         {inv.supplier_code && <div className="text-xs text-slate-500">{inv.supplier_code}</div>}
                       </td>
                       <td className="px-6 py-4 whitespace-nowrap">

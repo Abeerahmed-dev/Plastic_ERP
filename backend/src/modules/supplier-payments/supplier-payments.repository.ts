@@ -300,7 +300,7 @@ export async function createSupplierPayment(data: CreateSupplierPaymentInput, us
           cheque_bank_name: null,
           cheque_due_date: null,
           cheque_status: 'CLEARED',
-          payment_type: data.purchase_invoice_id ? 'INVOICE_SETTLEMENT' : 'ADVANCE_DEPOSIT',
+          payment_type: 'INVOICE_SETTLEMENT',
           payment_number: splitBank > 0 ? `${payment_number}-CASH` : payment_number,
           created_by: userId,
         }).returning('*');
@@ -341,7 +341,7 @@ export async function createSupplierPayment(data: CreateSupplierPaymentInput, us
           cheque_bank_name: null,
           cheque_due_date: null,
           cheque_status: 'CLEARED',
-          payment_type: data.purchase_invoice_id ? 'INVOICE_SETTLEMENT' : 'ADVANCE_DEPOSIT',
+          payment_type: 'INVOICE_SETTLEMENT',
           payment_number: splitCash > 0 ? `${payment_number}-BANK` : payment_number,
           created_by: userId,
         }).returning('*');
@@ -414,10 +414,7 @@ export async function createSupplierPayment(data: CreateSupplierPaymentInput, us
       invoiceNumber = inv?.invoice_number || null;
     }
 
-    const isAdvance = !data.purchase_invoice_id;
-    const dynamicDescription = isAdvance
-      ? `Advance Deposit to Supplier: ${supplierName}`
-      : `Payment to Supplier: ${supplierName}${invoiceNumber ? ` for Invoice #${invoiceNumber}` : ''}`;
+    const dynamicDescription = `Payment to Supplier: ${supplierName}${invoiceNumber ? ` for Invoice #${invoiceNumber}` : ''}`;
     const description = data.notes || dynamicDescription;
 
     const payment_number = await generatePaymentNumber(trx);
@@ -434,7 +431,7 @@ export async function createSupplierPayment(data: CreateSupplierPaymentInput, us
       cheque_bank_name: data.cheque_bank_name || null,
       cheque_due_date: data.cheque_due_date || null,
       cheque_status: chequeStatus,
-      payment_type: data.purchase_invoice_id ? 'INVOICE_SETTLEMENT' : 'ADVANCE_DEPOSIT',
+      payment_type: 'INVOICE_SETTLEMENT',
       payment_number,
       created_by: userId,
     }).returning('*');
@@ -476,8 +473,9 @@ export async function findAllPayments(query: PaymentQuery) {
   const offset = (page - 1) * limit;
 
   // 1. Fetch Purchase Invoices
+  const hasPurchSuppSnap = await db.schema.hasColumn('purchase_invoices', 'supplier_name_snapshot');
   const invoicesQuery = db('purchase_invoices as pi')
-    .join('suppliers as s', 'pi.supplier_id', 's.id')
+    .leftJoin('suppliers as s', 'pi.supplier_id', 's.id')
     .whereNotIn('pi.status', ['CANCELLED', 'VOID'])
     .modify((qb: Knex.QueryBuilder) => {
       if (supplier_id) qb.where('pi.supplier_id', supplier_id);
@@ -488,6 +486,7 @@ export async function findAllPayments(query: PaymentQuery) {
             .whereILike('pi.invoice_number', `%${search}%`)
             .orWhereILike('s.name', `%${search}%`)
             .orWhereILike('s.code', `%${search}%`);
+          if (hasPurchSuppSnap) inner.orWhereILike('pi.supplier_name_snapshot', `%${search}%`);
         });
       }
     })
@@ -501,8 +500,8 @@ export async function findAllPayments(query: PaymentQuery) {
       'pi.status as invoice_status',
       'pi.date as invoice_date',
       'pi.created_at',
-      's.id as supplier_id',
-      's.name as supplier_name',
+      'pi.supplier_id as supplier_id',
+      hasPurchSuppSnap ? db.raw("COALESCE(s.name, pi.supplier_name_snapshot, 'Deleted Party') as supplier_name") : 's.name as supplier_name',
       's.code as supplier_code',
       's.city as city',
       's.city as supplier_city'
@@ -694,9 +693,10 @@ export async function findAllPayments(query: PaymentQuery) {
   });
 
   // 2. Fetch standalone Supplier Account Payments (where purchase_invoice_id IS NULL)
+  const hasPaySuppSnap = await db.schema.hasColumn('supplier_payments', 'supplier_name_snapshot');
   const standalonePaymentsRaw = !purchase_invoice_id
     ? await db('supplier_payments as sp')
-        .join('suppliers as s', 'sp.supplier_id', 's.id')
+        .leftJoin('suppliers as s', 'sp.supplier_id', 's.id')
         .modify((qb: Knex.QueryBuilder) => {
           if (hasSuppContraCols) {
             qb.leftJoin('customers as cc', 'sp.contra_customer_id', 'cc.id');
@@ -712,16 +712,17 @@ export async function findAllPayments(query: PaymentQuery) {
                 .whereILike('sp.payment_number', `%${search}%`)
                 .orWhereILike('s.name', `%${search}%`)
                 .orWhereILike('s.code', `%${search}%`);
+              if (hasPaySuppSnap) inner.orWhereILike('sp.supplier_name_snapshot', `%${search}%`);
             });
           }
         })
         .select(
           'sp.id',
           'sp.supplier_id',
-          's.name as supplier_name',
-          's.code as supplier_code',
-          's.city as city',
-          's.city as supplier_city',
+          hasPaySuppSnap ? db.raw("COALESCE(s.name, sp.supplier_name_snapshot, 'Deleted Party') as supplier_name") : 's.name as supplier_name',
+          hasPaySuppSnap ? db.raw("COALESCE(s.code, sp.supplier_code_snapshot, '—') as supplier_code") : 's.code as supplier_code',
+          hasPaySuppSnap ? db.raw('COALESCE(s.city, sp.supplier_city_snapshot) as city') : 's.city as city',
+          hasPaySuppSnap ? db.raw('COALESCE(s.city, sp.supplier_city_snapshot) as supplier_city') : 's.city as supplier_city',
           'sp.payment_number',
           'sp.payment_date',
           'sp.payment_method',
@@ -806,8 +807,9 @@ export async function findAllPayments(query: PaymentQuery) {
 
 export async function findPaymentById(id: string) {
   const hasSuppContraCols = await db.schema.hasColumn('supplier_payments', 'contra_customer_id');
+  const hasPaySuppSnap = await db.schema.hasColumn('supplier_payments', 'supplier_name_snapshot');
   const row = await db('supplier_payments as sp')
-    .join('suppliers as s', 'sp.supplier_id', 's.id')
+    .leftJoin('suppliers as s', 'sp.supplier_id', 's.id')
     .leftJoin('purchase_invoices as pi', 'sp.purchase_invoice_id', 'pi.id')
     .modify((qb: Knex.QueryBuilder) => {
       if (hasSuppContraCols) {
@@ -817,8 +819,8 @@ export async function findPaymentById(id: string) {
     .where('sp.id', id)
     .select(
       'sp.*',
-      's.name as supplier_name',
-      's.city as supplier_city',
+      hasPaySuppSnap ? db.raw("COALESCE(s.name, sp.supplier_name_snapshot, 'Deleted Party') as supplier_name") : 's.name as supplier_name',
+      hasPaySuppSnap ? db.raw('COALESCE(s.city, sp.supplier_city_snapshot) as supplier_city') : 's.city as supplier_city',
       'pi.invoice_number as purchase_invoice_number',
       ...(hasSuppContraCols ? ['cc.name as cc_name', 'cc.city as cc_city'] : [])
     )

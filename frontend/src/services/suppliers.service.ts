@@ -18,6 +18,9 @@ export async function getSuppliers(filters: SupplierFilters = {}): Promise<{
 }> {
   const isMasterDropdownFetch =
     !filters.search &&
+    !filters.city &&
+    !filters.region &&
+    !filters.is_deleted &&
     (!filters.page || filters.page === 1) &&
     typeof filters.limit === 'number' &&
     filters.limit >= 1000;
@@ -27,10 +30,25 @@ export async function getSuppliers(filters: SupplierFilters = {}): Promise<{
     return { data: res.data.data, meta: res.data.meta! };
   };
 
-  if (isMasterDropdownFetch) {
-    return offlineMasterCache.fetchWithCache('suppliers', fetchFn);
+  if (filters.is_deleted) {
+    if (!filters.search && !filters.city && (!filters.page || filters.page === 1)) {
+      return offlineMasterCache.fetchWithCache('suppliers:deleted', fetchFn);
+    }
+    return fetchFn();
   }
-  return fetchFn();
+
+  if (isMasterDropdownFetch) {
+    const result = await offlineMasterCache.fetchWithCache('suppliers', fetchFn);
+    return {
+      ...result,
+      data: (result.data || []).filter((s) => !s.is_deleted),
+    };
+  }
+  const res = await fetchFn();
+  return {
+    ...res,
+    data: (res.data || []).filter((s) => !s.is_deleted),
+  };
 }
 
 export async function getSupplier(id: string): Promise<Supplier> {
@@ -137,8 +155,156 @@ export async function updateSupplier(id: string, data: UpdateSupplierData): Prom
   return res.data.data;
 }
 
-export async function deactivateSupplier(id: string): Promise<void> {
-  await api.delete(`/suppliers/${id}`);
+export async function deactivateSupplier(id: string, actorLabel = 'Offline User'): Promise<void> {
+  const applyLocalSoftDelete = async (serverSupplier?: Supplier) => {
+    const activeEntry = await offlineMasterCache.get<{ data: Supplier[]; meta: PaginationMeta }>('suppliers');
+    const deletedEntry = await offlineMasterCache.get<{ data: Supplier[]; meta: PaginationMeta }>('suppliers:deleted');
+    const target =
+      serverSupplier ||
+      activeEntry?.data?.data?.find((s) => s.id === id);
+
+    const softDeletedRow: Supplier | null = target
+      ? {
+          ...target,
+          is_active: false,
+          is_deleted: true,
+          deleted_at: target.deleted_at || new Date().toISOString(),
+          deleted_by: target.deleted_by || actorLabel,
+          deleted_snapshot: target.deleted_snapshot || {
+            code: target.code,
+            name: target.name,
+            city: target.city ?? null,
+            phone: target.phone ?? null,
+            outstandingAtDelete: Number(target.outstanding_payable ?? 0),
+            advanceAtDelete: Number(target.advance_payable ?? 0),
+          },
+        }
+      : null;
+
+    if (activeEntry?.data?.data) {
+      const nextActive = activeEntry.data.data.filter((s) => s.id !== id);
+      await offlineMasterCache.set('suppliers', {
+        data: nextActive,
+        meta: { ...activeEntry.data.meta, total: nextActive.length },
+      });
+    }
+
+    if (softDeletedRow) {
+      const prevDeleted = deletedEntry?.data?.data || [];
+      const nextDeleted = [softDeletedRow, ...prevDeleted.filter((s) => s.id !== id)];
+      await offlineMasterCache.set('suppliers:deleted', {
+        data: nextDeleted,
+        meta: { page: 1, limit: 5000, total: nextDeleted.length, totalPages: 1 },
+      });
+    }
+  };
+
+  if (isEffectivelyOffline()) {
+    await applyLocalSoftDelete();
+    await offlineVaultService.queueLedgerAction({
+      action_type: 'SOFT_DELETE_SUPPLIER',
+      target_id: id,
+      entity_type: 'supplier',
+      entity_id: id,
+    });
+    return;
+  }
+
+  try {
+    const res = await api.delete<ApiSuccess<{ deleted: boolean; message: string; supplier?: Supplier }>>(`/suppliers/${id}`);
+    await applyLocalSoftDelete(res.data?.data?.supplier);
+  } catch (err: any) {
+    if (isOfflineOrNetworkError(err)) {
+      await applyLocalSoftDelete();
+      await offlineVaultService.queueLedgerAction({
+        action_type: 'SOFT_DELETE_SUPPLIER',
+        target_id: id,
+        entity_type: 'supplier',
+        entity_id: id,
+      });
+      return;
+    }
+    throw err;
+  }
+}
+
+export async function restoreSupplier(id: string): Promise<Supplier> {
+  const applyLocalRestore = async (serverSupplier?: Supplier): Promise<Supplier> => {
+    const activeEntry = await offlineMasterCache.get<{ data: Supplier[]; meta: PaginationMeta }>('suppliers');
+    const deletedEntry = await offlineMasterCache.get<{ data: Supplier[]; meta: PaginationMeta }>('suppliers:deleted');
+    const target =
+      serverSupplier ||
+      deletedEntry?.data?.data?.find((s) => s.id === id);
+
+    const restoredRow: Supplier = {
+      ...(target || ({ id } as Supplier)),
+      is_active: true,
+      is_deleted: false,
+      deleted_at: null,
+      deleted_by: null,
+      deleted_snapshot: null,
+    };
+
+    if (deletedEntry?.data?.data) {
+      const nextDeleted = deletedEntry.data.data.filter((s) => s.id !== id);
+      await offlineMasterCache.set('suppliers:deleted', {
+        data: nextDeleted,
+        meta: { ...deletedEntry.data.meta, total: nextDeleted.length },
+      });
+    }
+
+    if (activeEntry?.data?.data) {
+      const nextActive = [restoredRow, ...activeEntry.data.data.filter((s) => s.id !== id)];
+      await offlineMasterCache.set('suppliers', {
+        data: nextActive,
+        meta: { ...activeEntry.data.meta, total: nextActive.length },
+      });
+    }
+
+    return restoredRow;
+  };
+
+  if (isEffectivelyOffline()) {
+    const restored = await applyLocalRestore();
+    await offlineVaultService.queueLedgerAction({
+      action_type: 'RESTORE_SUPPLIER',
+      target_id: id,
+      entity_type: 'supplier',
+      entity_id: id,
+    });
+    return restored;
+  }
+
+  try {
+    const res = await api.post<ApiSuccess<Supplier>>(`/suppliers/${id}/restore`);
+    return await applyLocalRestore(res.data.data);
+  } catch (err: any) {
+    if (isOfflineOrNetworkError(err)) {
+      const restored = await applyLocalRestore();
+      await offlineVaultService.queueLedgerAction({
+        action_type: 'RESTORE_SUPPLIER',
+        target_id: id,
+        entity_type: 'supplier',
+        entity_id: id,
+      });
+      return restored;
+    }
+    throw err;
+  }
+}
+
+export async function permanentDeleteSupplier(id: string): Promise<void> {
+  await api.delete(`/suppliers/${id}/permanent`);
+  for (const key of ['suppliers', 'suppliers:deleted'] as const) {
+    const entry = await offlineMasterCache.get<{ data: Supplier[]; meta: PaginationMeta }>(key);
+    if (entry?.data?.data) {
+      const filtered = entry.data.data.filter((s) => s.id !== id);
+      await offlineMasterCache.set(key, {
+        data: filtered,
+        meta: { ...entry.data.meta, total: filtered.length },
+      });
+    }
+  }
 }
 
 export async function getSupplierStatement(id: string): Promise<any[]> {

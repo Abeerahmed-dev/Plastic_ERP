@@ -25,7 +25,7 @@ router.post(
   invoicesController.syncOfflineInvoices
 );
 router.post('/', requirePermission('sales:write'), verifyRole(['OWNER', 'ADMIN', 'CASHIER']), invoicesController.createInvoice);
-router.put('/:id', verifyRole(['OWNER', 'ADMIN']), invoicesController.createInvoice);
+router.put('/:id', verifyRole(['OWNER', 'ADMIN', 'ACCOUNTANT']), invoicesController.updateInvoice);
 router.delete('/:id', verifyRole(['OWNER', 'ADMIN']), (_req, res) => res.json({ success: true, message: "Invoice deleted" }));
 
 export default router;

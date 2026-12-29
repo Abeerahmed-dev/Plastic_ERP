@@ -186,7 +186,7 @@ export async function createPayment(
             payment_date: input.payment_date,
             amount: splitCash,
             payment_method: 'CASH',
-            payment_type: input.invoice_id ? 'INVOICE_SETTLEMENT' : 'ADVANCE_DEPOSIT',
+            payment_type: 'INVOICE_SETTLEMENT',
             bank_account_id: null,
             notes: input.notes ? `${input.notes} [Split Cash Portion]` : 'Split Payment - Cash Portion',
             cheque_status: 'CLEARED',
@@ -219,7 +219,7 @@ export async function createPayment(
             payment_date: input.payment_date,
             amount: splitBank,
             payment_method: 'BANK_TRANSFER',
-            payment_type: input.invoice_id ? 'INVOICE_SETTLEMENT' : 'ADVANCE_DEPOSIT',
+            payment_type: 'INVOICE_SETTLEMENT',
             bank_account_id: input.bank_account_id || null,
             notes: input.notes ? `${input.notes} [Split Bank Portion]` : 'Split Payment - Bank Portion',
             cheque_status: 'CLEARED',
@@ -277,7 +277,7 @@ export async function createPayment(
       payment_date: input.payment_date,
       amount: input.amount,
       payment_method: input.payment_method,
-      payment_type: input.invoice_id ? 'INVOICE_SETTLEMENT' : 'ADVANCE_DEPOSIT',
+      payment_type: 'INVOICE_SETTLEMENT',
       bank_account_id: input.bank_account_id || null,
       notes: input.notes || null,
       cheque_number: input.cheque_number || null,
@@ -415,8 +415,9 @@ export async function findAllPayments(query?: { search?: string; customer_id?: s
   const { search, customer_id, invoice_id } = query || {};
 
   // 1. Fetch Invoices with their linked payments
+  const hasCustSnap = await db.schema.hasColumn('sales_invoices', 'customer_name_snapshot');
   const invoicesQuery = db('sales_invoices as si')
-    .join('customers as c', 'si.customer_id', 'c.id')
+    .leftJoin('customers as c', 'si.customer_id', 'c.id')
     .whereNotIn('si.status', ['CANCELLED', 'VOID'])
     .modify((qb) => {
       if (customer_id) qb.where('si.customer_id', customer_id);
@@ -426,6 +427,7 @@ export async function findAllPayments(query?: { search?: string; customer_id?: s
           inner.whereILike('si.invoice_number', `%${search}%`)
                .orWhereILike('c.name', `%${search}%`)
                .orWhereILike('c.code', `%${search}%`);
+          if (hasCustSnap) inner.orWhereILike('si.customer_name_snapshot', `%${search}%`);
         });
       }
     })
@@ -439,10 +441,10 @@ export async function findAllPayments(query?: { search?: string; customer_id?: s
       'si.status as invoice_status',
       'si.date as invoice_date',
       'si.created_at',
-      'c.id as customer_id',
-      'c.name as customer_name',
-      'c.code as customer_code',
-      'c.city as city',
+      'si.customer_id as customer_id',
+      hasCustSnap ? db.raw("COALESCE(c.name, si.customer_name_snapshot, 'Deleted Customer') as customer_name") : 'c.name as customer_name',
+      hasCustSnap ? db.raw("COALESCE(c.code, si.customer_code_snapshot, '—') as customer_code") : 'c.code as customer_code',
+      hasCustSnap ? db.raw('COALESCE(c.city, si.customer_city_snapshot) as city') : 'c.city as city',
       'c.city as customer_city'
     )
     .orderBy('si.created_at', 'desc');
@@ -674,8 +676,9 @@ export async function findAllPayments(query?: { search?: string; customer_id?: s
   // 2. Fetch standalone Account Payments (where invoice_id IS NULL AND linked_invoice_id IS NULL)
   let standaloneResults: any[] = [];
   if (!invoice_id) {
+    const hasPayCustSnap = await db.schema.hasColumn('customer_payments', 'customer_name_snapshot');
     const standaloneQuery = db('customer_payments as p')
-      .join('customers as c', 'p.customer_id', 'c.id')
+      .leftJoin('customers as c', 'p.customer_id', 'c.id')
       .modify((qb) => {
         if (hasCustContraCols) {
           qb.leftJoin('suppliers as cs', 'p.contra_supplier_id', 'cs.id');
@@ -691,6 +694,7 @@ export async function findAllPayments(query?: { search?: string; customer_id?: s
             inner.whereILike('p.payment_number', `%${search}%`)
                  .orWhereILike('c.name', `%${search}%`)
                  .orWhereILike('c.code', `%${search}%`);
+            if (hasPayCustSnap) inner.orWhereILike('p.customer_name_snapshot', `%${search}%`);
           });
         }
       })
@@ -706,8 +710,8 @@ export async function findAllPayments(query?: { search?: string; customer_id?: s
         'p.cheque_due_date',
         'p.cheque_status',
         'p.created_at',
-        'c.id as customer_id',
-        'c.name as customer_name',
+        'p.customer_id as customer_id',
+        hasPayCustSnap ? db.raw("COALESCE(c.name, p.customer_name_snapshot, 'Deleted Customer') as customer_name") : 'c.name as customer_name',
         'c.code as customer_code',
         'c.city as city',
         'c.city as customer_city',
@@ -791,8 +795,9 @@ export async function findAllPayments(query?: { search?: string; customer_id?: s
 
 export async function findPaymentById(id: string) {
   const hasCustContraCols = await db.schema.hasColumn('customer_payments', 'contra_supplier_id');
+  const hasPayCustSnap = await db.schema.hasColumn('customer_payments', 'customer_name_snapshot');
   const row = await db('customer_payments as cp')
-    .join('customers as c', 'cp.customer_id', 'c.id')
+    .leftJoin('customers as c', 'cp.customer_id', 'c.id')
     .leftJoin('sales_invoices as si', 'cp.invoice_id', 'si.id')
     .modify((qb: Knex.QueryBuilder) => {
       if (hasCustContraCols) {
@@ -802,8 +807,8 @@ export async function findPaymentById(id: string) {
     .where('cp.id', id)
     .select(
       'cp.*',
-      'c.name as customer_name',
-      'c.city as customer_city',
+      hasPayCustSnap ? db.raw("COALESCE(c.name, cp.customer_name_snapshot, 'Deleted Customer') as customer_name") : 'c.name as customer_name',
+      hasPayCustSnap ? db.raw('COALESCE(c.city, cp.customer_city_snapshot) as customer_city') : 'c.city as customer_city',
       'si.invoice_number as sales_invoice_number',
       ...(hasCustContraCols ? ['cs.name as cs_name', 'cs.city as cs_city'] : [])
     )
@@ -816,8 +821,9 @@ export async function findPaymentById(id: string) {
 
 async function findCustomerPaymentByIdInTrx(trx: Knex.Transaction | Knex, id: string) {
   const hasCustContraCols = await trx.schema.hasColumn('customer_payments', 'contra_supplier_id');
+  const hasPayCustSnap = await trx.schema.hasColumn('customer_payments', 'customer_name_snapshot');
   const row = await trx('customer_payments as cp')
-    .join('customers as c', 'cp.customer_id', 'c.id')
+    .leftJoin('customers as c', 'cp.customer_id', 'c.id')
     .leftJoin('sales_invoices as si', 'cp.invoice_id', 'si.id')
     .modify((qb: Knex.QueryBuilder) => {
       if (hasCustContraCols) {
@@ -827,8 +833,8 @@ async function findCustomerPaymentByIdInTrx(trx: Knex.Transaction | Knex, id: st
     .where('cp.id', id)
     .select(
       'cp.*',
-      'c.name as customer_name',
-      'c.city as customer_city',
+      hasPayCustSnap ? db.raw("COALESCE(c.name, cp.customer_name_snapshot, 'Deleted Customer') as customer_name") : 'c.name as customer_name',
+      hasPayCustSnap ? db.raw('COALESCE(c.city, cp.customer_city_snapshot) as customer_city') : 'c.city as customer_city',
       'si.invoice_number as sales_invoice_number',
       ...(hasCustContraCols ? ['cs.name as cs_name', 'cs.city as cs_city'] : [])
     )

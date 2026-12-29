@@ -81,8 +81,37 @@ export async function deleteCustomerController(
   next: NextFunction,
 ): Promise<void> {
   try {
-    await customersService.deactivateCustomer(req.params.id);
-    res.status(200).json(ok({ message: 'Customer deactivated successfully' }));
+    const actorName = req.user?.name || req.user?.email || 'User';
+    const actorRole = req.user?.roleName || '';
+    const actorLabel = actorRole ? `${actorName} (${actorRole})` : actorName;
+    const customer = await customersService.deactivateCustomer(req.params.id, actorLabel);
+    res.status(200).json(ok({ message: 'Customer moved to Deleted archive', customer }));
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function restoreCustomerController(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> {
+  try {
+    const customer = await customersService.restoreCustomer(req.params.id);
+    res.status(200).json(ok(customer));
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function permanentDeleteCustomerController(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> {
+  try {
+    await customersService.permanentDeleteCustomer(req.params.id);
+    res.status(200).json(ok({ deleted: true, message: 'Customer permanently deleted' }));
   } catch (err) {
     next(err);
   }

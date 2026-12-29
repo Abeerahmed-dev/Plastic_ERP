@@ -1,10 +1,12 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useSearchParams, useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import { ShoppingCart, Trash2, AlertCircle, UserCheck, Lock, UserPlus, RotateCcw, Printer, FileText, Copy, Clock, PauseCircle, Play, CheckCircle2, XCircle, Loader2, Search, Layers } from 'lucide-react';
 import { productsService } from '../../services/products.service';
 import { settingsService } from '../../services/settings.service';
 import { posService, POSHeldOrder } from '../../services/pos.service';
+import { invoicesService } from '../../services/invoices.service';
 import { offlineVaultService, OFFLINE_VAULT_CHANGED_EVENT } from '../../services/offline-vault.service';
 import { offlineMasterCache } from '../../services/offline-master-cache.service';
 import { reportsService } from '../../services/reports.service';
@@ -58,6 +60,18 @@ function deepClone<T>(value: T): T {
 export default function POSPage() {
   const { user } = useAuthStore();
   const isCashier = (user?.role || '').toUpperCase() === 'CASHIER';
+  const [searchParams, setSearchParams] = useSearchParams();
+  const navigate = useNavigate();
+  const editInvoiceId = searchParams.get('edit');
+  const [editInvoiceMeta, setEditInvoiceMeta] = useState<{
+    id: string;
+    invoice_number: string;
+    date: string;
+    walk_in_customer_name?: string | null;
+    originalCustomerId?: string;
+    originalItems: Array<{ product_id: string; net_kg: number }>;
+  } | null>(null);
+  const [isUpdatingPosEdit, setIsUpdatingPosEdit] = useState(false);
 
   const [productQuery, setProductQuery] = useState('');
   const [sizeQuery, setSizeQuery] = useState('');
@@ -462,7 +476,9 @@ export default function POSPage() {
     queryKey: ['additional-charges'],
     queryFn: () => settingsService.getAdditionalCharges(),
   });
-  const effectiveSlipCharges = Math.max(0, Number(additionalCharges?.slip_charges ?? 2));
+  const effectiveSlipCharges = editInvoiceId && slipCharges !== ''
+    ? Math.max(0, Number(slipCharges))
+    : Math.max(0, Number(additionalCharges?.slip_charges ?? 2));
   const netBeforeCredit = Math.max(0, subtotal - effectiveDiscount + effectiveDeliveryCharges + effectiveSlipCharges);
   const appliedCredit = hasCreditBalance ? Math.min(netBeforeCredit, availableCredit) : 0;
   const total = Math.max(0, netBeforeCredit - appliedCredit);
@@ -771,6 +787,119 @@ export default function POSPage() {
     setSlipMode('ORIGINAL');
   };
 
+  // Load POS bill when opened via /pos?edit=<id>
+  useEffect(() => {
+    if (!editInvoiceId) {
+      setEditInvoiceMeta(null);
+      return;
+    }
+
+    let cancelled = false;
+    invoicesService
+      .getInvoice(editInvoiceId)
+      .then((detail: any) => {
+        if (cancelled || !detail) return;
+        const isWalkIn =
+          ['CUST-WALKIN', 'WALK-IN'].includes(String(detail.customer_code || '').toUpperCase()) ||
+          String(detail.customer_name || '').toLowerCase().includes('walk-in');
+        setSelectedCustomerId(isWalkIn ? '' : detail.customer_id || '');
+        setDiscount(Number(detail.discount || 0));
+        setDeliveryCharges(Number(detail.delivery_charge ?? detail.delivery_charges ?? 0));
+        setSlipCharges(Number(detail.slip_charges ?? 0));
+
+        const rawItems = Array.isArray(detail.items) ? detail.items : [];
+        const hydratedCart: CartItem[] = rawItems
+          .filter((it: any) => Boolean(it.product_id))
+          .map((it: any) => {
+            const matchedProd = sortedProducts.find((p: any) => p.id === it.product_id);
+            const qty = Number(it.quantity) || 0;
+            const rate = Number(it.unit_price ?? it.price) || 0;
+            const baseUnit = matchedProd ? getProductUnit(matchedProd) : it.selected_unit === 'PCS' ? 'PCS' : 'KG';
+            return {
+              product_id: it.product_id,
+              productName: matchedProd?.name || it.product_name || 'Product',
+              size: matchedProd?.size || it.size_variant || it.size || 'Standard',
+              size_variant: matchedProd?.size || it.size_variant || it.size || 'Standard',
+              name_urdu: matchedProd?.name_urdu || it.product_name_urdu || null,
+              category: matchedProd?.category_name || matchedProd?.category || '',
+              quantity: qty,
+              base_unit: baseUnit,
+              selected_unit: it.selected_unit || baseUnit,
+              unit_price: rate,
+              price: rate,
+              fixed_retail_price_per_kg: Number(matchedProd?.fixed_retail_price_per_kg || rate),
+              current_stock: Number(matchedProd?.total_stock_kg ?? matchedProd?.current_stock ?? 0),
+              bag_weight_kg: Number(matchedProd?.bag_weight_kg || 25),
+              rolling_avg_cost_per_kg: Number((matchedProd as any)?.rolling_avg_cost_per_kg || 0),
+            };
+          });
+        setCart(hydratedCart);
+
+        const pmts: any[] = Array.isArray(detail.payments) ? detail.payments : [];
+        if (pmts.length > 1) {
+          setPaymentMethod('SPLIT');
+          const cashAmt = pmts
+            .filter((p: any) => String(p.payment_method || '').toUpperCase() === 'CASH')
+            .reduce((s: number, p: any) => s + Number(p.amount || 0), 0);
+          const bankPmt = pmts.find((p: any) => Boolean(p.bank_account_id));
+          const bankAmt = pmts
+            .filter((p: any) => Boolean(p.bank_account_id))
+            .reduce((s: number, p: any) => s + Number(p.amount || 0), 0);
+          setSplitCashAmount(cashAmt > 0 ? cashAmt : '');
+          setSplitBankAmount(bankAmt > 0 ? bankAmt : '');
+          setSelectedBankAccountId(bankPmt?.bank_account_id ? String(bankPmt.bank_account_id) : '');
+          setSelectedSupplierId('');
+        } else if (pmts.length === 1) {
+          const p = pmts[0];
+          const m = String(p.payment_method || '').toUpperCase();
+          if (m === 'DIRECT_TO_SUPPLIER') {
+            setPaymentMethod('DIRECT_TO_SUPPLIER');
+            setSelectedSupplierId(p.contra_supplier_id || detail.supplier_id || '');
+            setSelectedBankAccountId('');
+          } else if (p.bank_account_id || m === 'BANK_TRANSFER' || m === 'BANK') {
+            setPaymentMethod('BANK');
+            setSelectedBankAccountId(p.bank_account_id ? String(p.bank_account_id) : '');
+            setSelectedSupplierId('');
+          } else {
+            setPaymentMethod('CASH');
+            setSelectedBankAccountId('');
+            setSelectedSupplierId('');
+          }
+        } else {
+          setPaymentMethod('CASH');
+        }
+
+        const rawDate = detail.date || detail.created_at;
+        const dObj = rawDate ? new Date(rawDate) : new Date();
+        const localDate =
+          typeof rawDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(rawDate.trim())
+            ? rawDate.trim()
+            : `${dObj.getFullYear()}-${String(dObj.getMonth() + 1).padStart(2, '0')}-${String(dObj.getDate()).padStart(2, '0')}`;
+
+        setEditInvoiceMeta({
+          id: detail.id,
+          invoice_number: detail.invoice_number,
+          date: localDate,
+          walk_in_customer_name: detail.walk_in_customer_name || (isWalkIn ? 'Walk-In Customer' : null),
+          originalCustomerId: detail.customer_id || '',
+          originalItems: rawItems.map((it: any) => ({
+            product_id: it.product_id,
+            net_kg: Number(it.net_kg_processed ?? it.quantity ?? 0),
+          })),
+        });
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          console.error('Failed to load POS bill for editing:', err);
+          toast.error('Failed to load POS bill for editing');
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [editInvoiceId]);
+
   // Hold Order Mutation
   const createHeldOrderMutation = useMutation({
     mutationFn: (refNote: string) => {
@@ -913,7 +1042,7 @@ export default function POSPage() {
     applyResumedHeldOrder(isolatedOrder);
   };
 
-  const handleCompleteSale = () => {
+  const handleCompleteSale = async () => {
     if (!isCartValid) {
       if (cart.length === 0) {
         toast.error('Cart is empty. Add products before completing sale.');
@@ -952,6 +1081,125 @@ export default function POSPage() {
         focusField('pos-split-cash-amount', true);
         return;
       }
+    }
+
+    if (editInvoiceId && editInvoiceMeta) {
+      try {
+        setIsUpdatingPosEdit(true);
+        const mappedItems = cart.map((i) => {
+          const itemPrice = Number(i.price !== undefined ? i.price : i.unit_price) || 0;
+          const qty = Number(i.quantity) || 0;
+          const resolvedSize = (i.size_variant || i.size || 'Standard').trim();
+          return {
+            product_id: i.product_id,
+            size: resolvedSize,
+            quantity: qty,
+            selected_unit: i.selected_unit || 'KG',
+            unit_price: itemPrice,
+            total: Math.round(qty * itemPrice * 100) / 100,
+            total_price: Math.round(qty * itemPrice * 100) / 100,
+          };
+        });
+
+        const stockDeltaMap = new Map<string, number>();
+        for (const oi of editInvoiceMeta.originalItems) {
+          if (oi.product_id) {
+            stockDeltaMap.set(oi.product_id, (stockDeltaMap.get(oi.product_id) || 0) + oi.net_kg);
+          }
+        }
+        for (const ni of mappedItems) {
+          stockDeltaMap.set(ni.product_id, (stockDeltaMap.get(ni.product_id) || 0) - ni.quantity);
+        }
+        const stockDeltas = Array.from(stockDeltaMap.entries())
+          .filter(([, d]) => d !== 0)
+          .map(([product_id, delta_kg]) => ({ product_id, delta_kg }));
+
+        const splitPayload =
+          paymentMethod === 'SPLIT'
+            ? [
+                ...(effectiveSplitCash > 0
+                  ? [{ payment_account_id: 'CASH_DRAWER', amount: effectiveSplitCash }]
+                  : []),
+                ...(effectiveSplitBank > 0 && selectedBankAccountId
+                  ? [{ payment_account_id: selectedBankAccountId, amount: effectiveSplitBank }]
+                  : []),
+              ]
+            : null;
+
+        const updated = await invoicesService.updateInvoice(
+          editInvoiceId,
+          {
+            customer_id: selectedCustomerId || editInvoiceMeta.originalCustomerId || null,
+            walk_in_customer_name: selectedCustomerId ? null : (editInvoiceMeta.walk_in_customer_name || 'Walk-In Customer'),
+            date: editInvoiceMeta.date,
+            discount: effectiveDiscount,
+            delivery_charge: effectiveDeliveryCharges,
+            slip_charges: effectiveSlipCharges,
+            payment_account_id:
+              paymentMethod === 'BANK'
+                ? selectedBankAccountId
+                : paymentMethod === 'DIRECT_TO_SUPPLIER'
+                  ? 'DIRECT_TO_SUPPLIER'
+                  : 'CASH_DRAWER',
+            payment_method:
+              paymentMethod === 'SPLIT'
+                ? 'SPLIT'
+                : paymentMethod === 'BANK'
+                  ? 'BANK_TRANSFER'
+                  : paymentMethod === 'DIRECT_TO_SUPPLIER'
+                    ? 'DIRECT_TO_SUPPLIER'
+                    : 'CASH',
+            supplier_id: paymentMethod === 'DIRECT_TO_SUPPLIER' ? selectedSupplierId || null : null,
+            payment_splits: splitPayload,
+            items: mappedItems,
+          },
+          stockDeltas
+        );
+
+        await Promise.all([
+          invalidateSalesInvoiceQueries(queryClient),
+          invalidateSupplierPaymentQueries(queryClient),
+          queryClient.invalidateQueries({ queryKey: ['posProducts'] }),
+          queryClient.invalidateQueries({ queryKey: ['bank-accounts'] }),
+          queryClient.invalidateQueries({ queryKey: ['cashLedger'] }),
+          queryClient.invalidateQueries({ queryKey: ['todayCashTally'] }),
+        ]);
+
+        const selectedCustomerName = customers.find((c) => c.id === selectedCustomerId)?.name || 'Walk-In Customer';
+        const selectedBank = bankAccounts.find((b: any) => b.id === selectedBankAccountId);
+        const selectedSupplier = suppliers.find((s: any) => s.id === selectedSupplierId);
+
+        printThermalReceipt({
+          invoice: {
+            ...updated,
+            bank_name: selectedBank?.bank_name,
+            supplier_name: selectedSupplier?.name,
+            supplier_city: selectedSupplier?.city || null,
+            counterparty_name: selectedSupplier?.name,
+            counterparty_city: selectedSupplier?.city || null,
+            payment_method: paymentMethod,
+            split_cash_amount: paymentMethod === 'SPLIT' ? effectiveSplitCash : undefined,
+            split_bank_amount: paymentMethod === 'SPLIT' ? effectiveSplitBank : undefined,
+          },
+          items: mappedItems,
+          cashierName: user?.name || 'Cashier',
+          customerName: selectedCustomerName,
+          isDuplicate: slipMode === 'DUPLICATE',
+          printBoth: slipMode === 'BOTH',
+        }).catch(() => {});
+
+        toast.success(`POS Bill ${editInvoiceMeta.invoice_number} updated & reprinted!`);
+        setEditInvoiceMeta(null);
+        resetActiveCartState();
+        setSearchParams({}, { replace: true });
+        navigate('/invoices?type=pos');
+        return;
+      } catch (err: any) {
+        toast.error(err?.response?.data?.error || err?.response?.data?.message || err?.message || 'Failed to update POS bill');
+      } finally {
+        setIsUpdatingPosEdit(false);
+      }
+      return;
     }
 
     if (isEffectivelyOffline()) {
@@ -1218,6 +1466,33 @@ return (
               )}
             </div>
           </div>
+
+          {/* Active Edit POS Bill Banner */}
+          {editInvoiceMeta && (
+            <div className="mb-2 px-3.5 py-2 bg-indigo-50 border border-indigo-300 rounded-xl text-indigo-900 flex items-center justify-between shadow-2xs shrink-0">
+              <div className="flex items-center gap-2 text-xs">
+                <span className="px-2 py-0.5 rounded bg-indigo-600 text-white font-bold uppercase text-[10px]">
+                  Edit POS Bill
+                </span>
+                <span className="font-bold">{editInvoiceMeta.invoice_number}</span>
+                <span className="text-indigo-700 hidden sm:inline">
+                  • Stock, Cash/Bank Ledger &amp; Thermal Slip update automatically on save
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditInvoiceMeta(null);
+                  resetActiveCartState();
+                  setSearchParams({}, { replace: true });
+                  navigate('/invoices?type=pos');
+                }}
+                className="text-xs font-bold px-2.5 py-1 rounded-lg bg-white border border-indigo-200 text-indigo-700 hover:bg-indigo-100 cursor-pointer"
+              >
+                Cancel Edit
+              </button>
+            </div>
+          )}
 
           {/* Offline Sync Pending Warning Banner */}
           {offlinePendingCount > 0 && (
@@ -2125,11 +2400,17 @@ return (
               <button
                 type="button"
                 onClick={handleCompleteSale}
-                disabled={!isCartValid || checkoutMutation.isPending}
+                disabled={!isCartValid || checkoutMutation.isPending || isUpdatingPosEdit}
                 className="col-span-2 py-2 bg-gradient-to-r from-amber-400 via-amber-500 to-amber-600 hover:from-amber-500 hover:to-amber-700 disabled:opacity-40 disabled:cursor-not-allowed text-slate-950 font-bold rounded-xl text-sm transition-all shadow-md shadow-amber-500/20 active:scale-[0.98] flex justify-center items-center gap-2 cursor-pointer dark:from-amber-500 dark:to-amber-600 dark:text-slate-950"
                 title="Complete Sale & Print Thermal Receipt (Ctrl + Enter / F9)"
               >
-                {checkoutMutation.isPending ? 'Processing POS Sale...' : 'Complete POS Sale'}
+                {editInvoiceMeta
+                  ? isUpdatingPosEdit
+                    ? 'Updating POS Bill...'
+                    : 'Update & Print POS Bill'
+                  : checkoutMutation.isPending
+                    ? 'Processing POS Sale...'
+                    : 'Complete POS Sale'}
               </button>
             </div>
           </div>

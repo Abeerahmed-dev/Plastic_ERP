@@ -60,6 +60,46 @@ export const createInvoiceSchema = z
 
 export type CreateInvoiceInput = z.infer<typeof createInvoiceSchema>;
 
+export const updateInvoiceSchema = z
+  .object({
+    customer_id: z
+      .preprocess((val) => (val === '' || val === null || val === undefined ? undefined : val), z.string().uuid('Invalid customer ID').optional())
+      .optional()
+      .nullable(),
+    walk_in_customer_name: z.string().trim().max(255).optional().nullable(),
+    date: z.string().min(1, 'Invoice date is required'),
+    due_date: z
+      .preprocess((val) => (val === '' || val === undefined ? null : val), z.string().optional().nullable())
+      .optional()
+      .nullable(),
+    discount: z.coerce.number().min(0).optional().default(0),
+    delivery_charge: z.coerce.number().min(0).optional().default(0),
+    slip_charges: z.coerce.number().min(0).optional().default(0),
+    notes: z.string().optional().nullable(),
+    transport: z.string().trim().optional().nullable(),
+    payment_account_id: z.string().optional().nullable(),
+    payment_method: z.string().optional().nullable(),
+    supplier_id: z
+      .preprocess((val) => (val === '' || val === null || val === undefined ? undefined : val), z.string().uuid('Invalid supplier ID').optional())
+      .optional()
+      .nullable(),
+    payment_splits: z.array(paymentSplitSchema).optional().nullable(),
+    items: z.array(invoiceItemSchema).min(1, 'At least one item is required'),
+  })
+  .refine(
+    (data) => {
+      const hasCustomerId = !!data.customer_id && String(data.customer_id).trim() !== '';
+      const hasWalkInName = !!data.walk_in_customer_name && String(data.walk_in_customer_name).trim() !== '';
+      return hasCustomerId || hasWalkInName;
+    },
+    {
+      message: 'Either customer_id or walk_in_customer_name must be provided',
+      path: ['customer_id'],
+    }
+  );
+
+export type UpdateInvoiceInput = z.infer<typeof updateInvoiceSchema>;
+
 export const salesReturnItemSchema = z.preprocess(
   (val: any) => {
     if (val && typeof val === 'object' && val.return_quantity === undefined && val.quantity !== undefined) {

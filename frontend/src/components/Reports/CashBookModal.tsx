@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   X,
   DollarSign,
@@ -16,10 +16,23 @@ import {
   TrendingDown,
   TrendingUp,
   FileDown,
+  Plus,
+  Pencil,
+  Trash2,
+  AlertTriangle,
+  Wallet,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import api from '../../services/api';
+import { useAuthStore } from '../../store/auth.store';
+import { useReportStore } from '../../store/useReportStore';
 import { downloadCashInflowOutflowPdf, CashPdfEntryInput } from '../../utils/cashLedgerPdf';
+
+const OWNER_CASH_CATEGORIES = [
+  'Opening Cash (Galla)',
+  'Owner Cash Deposit',
+  'Other Inflow',
+] as const;
 
 interface CashBookModalProps {
   isOpen: boolean;
@@ -44,19 +57,47 @@ export interface CashLedgerEntry {
   cash_in?: number;
   cash_out?: number;
   running_balance?: number;
-  source?: 'POS' | 'CUSTOMER_PAYMENT' | 'OUTFLOW';
-  source_type?: 'POS' | 'CUSTOMER_PAYMENT' | 'OUTFLOW';
-  transaction_type?: 'DEPOSIT' | 'WITHDRAWAL';
+  source?: 'POS' | 'CUSTOMER_PAYMENT' | 'OUTFLOW' | 'BANK_MEMO';
+  source_type?: 'POS' | 'CUSTOMER_PAYMENT' | 'OUTFLOW' | 'BANK_MEMO';
+  transaction_type?: 'DEPOSIT' | 'WITHDRAWAL' | 'MEMO';
+  is_non_cash_memo?: boolean;
+  is_owner_cash_inflow?: boolean;
+  isSale?: boolean;
+  ledger_type?: string;
+  inflow_category?: string | null;
+  note?: string | null;
+  created_by_label?: string | null;
+  bank_name?: string | null;
   order_details: OrderDetailItem[];
 }
 
 type FilterType = 'today' | 'yesterday' | 'this_month' | 'custom' | 'all';
 
 export const CashBookModal: React.FC<CashBookModalProps> = ({ isOpen, onClose }) => {
+  const queryClient = useQueryClient();
+  const { user } = useAuthStore();
+  const userRole = String(user?.roleName || user?.role || '').toUpperCase();
+  const canManageCashInflow = userRole === 'OWNER' || userRole === 'ADMIN';
+
   const [filter, setFilter] = useState<FilterType>('today');
   const [customStartDate, setCustomStartDate] = useState('');
   const [customEndDate, setCustomEndDate] = useState('');
   const [expandedRows, setExpandedRows] = useState<Record<string, boolean>>({});
+
+  // Add / Edit / Delete Owner Cash Inflow state
+  const [isInflowModalOpen, setIsInflowModalOpen] = useState(false);
+  const [editingInflow, setEditingInflow] = useState<CashLedgerEntry | null>(null);
+  const [inflowAmount, setInflowAmount] = useState('');
+  const [inflowDate, setInflowDate] = useState(() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  });
+  const [inflowCategory, setInflowCategory] = useState<string>('Opening Cash (Galla)');
+  const [inflowNote, setInflowNote] = useState('');
+  const [isSavingInflow, setIsSavingInflow] = useState(false);
+
+  const [deletingInflow, setDeletingInflow] = useState<CashLedgerEntry | null>(null);
+  const [isDeletingInflow, setIsDeletingInflow] = useState(false);
 
   // 3-Way Cash Flow Triangulation Filters
   const [filterPos, setFilterPos] = useState<boolean>(true);
@@ -145,6 +186,10 @@ export const CashBookModal: React.FC<CashBookModalProps> = ({ isOpen, onClose })
   const periodEntries = useMemo(() => {
     if (!startKey || !endKey) return entries;
     return entries.filter((item) => {
+      if (item.is_owner_cash_inflow && item.date && /^\d{4}-\d{2}-\d{2}/.test(String(item.date))) {
+        const itemKey = String(item.date).slice(0, 10);
+        return itemKey >= startKey && itemKey <= endKey;
+      }
       const raw = item.created_at || item.date;
       if (!raw) return false;
       const d = new Date(raw);
@@ -154,12 +199,102 @@ export const CashBookModal: React.FC<CashBookModalProps> = ({ isOpen, onClose })
     });
   }, [entries, startKey, endKey]);
 
+  const syncCashCaches = async () => {
+    await Promise.all([
+      refetch(),
+      useReportStore.getState().fetchAllReports(true),
+      queryClient.invalidateQueries({ queryKey: ['cashLedger'] }),
+      queryClient.invalidateQueries({ queryKey: ['cash-ledger'] }),
+      queryClient.invalidateQueries({ queryKey: ['bank-accounts'] }),
+      queryClient.invalidateQueries({ queryKey: ['cash-drawer-balance'] }),
+      queryClient.invalidateQueries({ queryKey: ['reports'] }),
+      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] }),
+    ]);
+  };
+
+  const openAddCashModal = () => {
+    setEditingInflow(null);
+    setInflowAmount('');
+    setInflowDate(toLocalDateKey(new Date()));
+    setInflowCategory('Opening Cash (Galla)');
+    setInflowNote('');
+    setIsInflowModalOpen(true);
+  };
+
+  const openEditCashModal = (item: CashLedgerEntry, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setEditingInflow(item);
+    setInflowAmount(String(Number(item.cash_in || item.amount || 0)));
+    const dateKey =
+      item.date && /^\d{4}-\d{2}-\d{2}/.test(String(item.date))
+        ? String(item.date).slice(0, 10)
+        : toLocalDateKey(new Date(item.created_at || Date.now()));
+    setInflowDate(dateKey);
+    setInflowCategory(item.inflow_category || 'Opening Cash (Galla)');
+    setInflowNote(item.note || '');
+    setIsInflowModalOpen(true);
+  };
+
+  const handleSaveCashInflow = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const amt = Number(inflowAmount);
+    if (!Number.isFinite(amt) || amt <= 0) {
+      toast.error('Please enter a valid positive amount greater than 0.');
+      return;
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(inflowDate)) {
+      toast.error('Please select a valid date.');
+      return;
+    }
+    setIsSavingInflow(true);
+    try {
+      const payload = {
+        amount: Math.round(amt * 100) / 100,
+        date: inflowDate,
+        category: inflowCategory || 'Opening Cash (Galla)',
+        note: inflowNote.trim(),
+      };
+      if (editingInflow) {
+        await api.put(`/reports/cash-inflows/${editingInflow.id}`, payload);
+        toast.success('Owner cash inflow updated — Cash Drawer balance reconciled.');
+      } else {
+        await api.post('/reports/cash-inflows', payload);
+        toast.success('Cash added to Drawer (Galla) — Sales & Profit unaffected.');
+      }
+      setIsInflowModalOpen(false);
+      setEditingInflow(null);
+      await syncCashCaches();
+    } catch (err: any) {
+      toast.error(err?.response?.data?.error || 'Failed to save cash inflow.');
+    } finally {
+      setIsSavingInflow(false);
+    }
+  };
+
+  const handleConfirmDeleteInflow = async () => {
+    if (!deletingInflow) return;
+    setIsDeletingInflow(true);
+    try {
+      await api.delete(`/reports/cash-inflows/${deletingInflow.id}`);
+      toast.success('Owner cash inflow deleted — Cash Drawer balance rolled back.');
+      setDeletingInflow(null);
+      await syncCashCaches();
+    } catch (err: any) {
+      toast.error(err?.response?.data?.error || 'Failed to delete cash inflow.');
+    } finally {
+      setIsDeletingInflow(false);
+    }
+  };
+
   // 3-Way Segregated Filtering
   const filteredEntries = useMemo(() => {
     return periodEntries.filter((item) => {
+      if (item.is_non_cash_memo || item.transaction_type === 'MEMO' || item.source === 'BANK_MEMO') {
+        return filterPos || filterCust;
+      }
       const isDeposit = item.transaction_type === 'DEPOSIT' || Number(item.cash_in || 0) > 0 || (item.entry_type && item.entry_type.includes('SALE'));
       const isWithdrawal = item.transaction_type === 'WITHDRAWAL' || Number(item.cash_out || 0) > 0 || item.source === 'OUTFLOW';
-      const isPos = item.source === 'POS' || item.source_type === 'POS' || (item.entry_type && item.entry_type.includes('POS'));
+      const isPos = item.source === 'POS' || item.source_type === 'POS' || (item.entry_type ? /\bPOS\b/i.test(item.entry_type) : false);
       const isCust = item.source === 'CUSTOMER_PAYMENT' || item.source_type === 'CUSTOMER_PAYMENT' || (!isPos && isDeposit);
 
       if (isDeposit && isPos) return filterPos;
@@ -179,9 +314,12 @@ export const CashBookModal: React.FC<CashBookModalProps> = ({ isOpen, onClose })
     let outflowCount = 0;
 
     for (const item of periodEntries) {
+      if (item.is_non_cash_memo || item.transaction_type === 'MEMO' || item.source === 'BANK_MEMO') {
+        continue;
+      }
       const isDeposit = item.transaction_type === 'DEPOSIT' || Number(item.cash_in || 0) > 0 || (item.entry_type && item.entry_type.includes('SALE'));
       const isWithdrawal = item.transaction_type === 'WITHDRAWAL' || Number(item.cash_out || 0) > 0 || item.source === 'OUTFLOW';
-      const isPos = item.source === 'POS' || item.source_type === 'POS' || (item.entry_type && item.entry_type.includes('POS'));
+      const isPos = item.source === 'POS' || item.source_type === 'POS' || (item.entry_type ? /\bPOS\b/i.test(item.entry_type) : false);
 
       const inAmt = Number(item.cash_in || (isDeposit ? item.amount : 0) || 0);
       const outAmt = Number(item.cash_out || (isWithdrawal ? item.amount : 0) || 0);
@@ -202,6 +340,9 @@ export const CashBookModal: React.FC<CashBookModalProps> = ({ isOpen, onClose })
     let filteredOutflow = 0;
 
     for (const item of filteredEntries) {
+      if (item.is_non_cash_memo || item.transaction_type === 'MEMO' || item.source === 'BANK_MEMO') {
+        continue;
+      }
       const isDeposit = item.transaction_type === 'DEPOSIT' || Number(item.cash_in || 0) > 0 || (item.entry_type && item.entry_type.includes('SALE'));
       const isWithdrawal = item.transaction_type === 'WITHDRAWAL' || Number(item.cash_out || 0) > 0 || item.source === 'OUTFLOW';
 
@@ -268,28 +409,32 @@ export const CashBookModal: React.FC<CashBookModalProps> = ({ isOpen, onClose })
         : 'all-time';
 
     const pdfEntries: CashPdfEntryInput[] = filteredEntries.map((item) => {
+      const isMemo = Boolean(item.is_non_cash_memo || item.transaction_type === 'MEMO' || item.source === 'BANK_MEMO');
       const isDeposit =
-        item.transaction_type === 'DEPOSIT' ||
-        Number(item.cash_in || 0) > 0 ||
-        (Boolean(item.entry_type) && item.entry_type.includes('SALE'));
+        !isMemo &&
+        (item.transaction_type === 'DEPOSIT' ||
+          Number(item.cash_in || 0) > 0 ||
+          (Boolean(item.entry_type) && item.entry_type.includes('SALE')));
 
-      const rawDate = item.created_at || item.date;
+      const rawDate = item.is_owner_cash_inflow && item.date ? item.date : (item.created_at || item.date);
       const parsedDate = rawDate ? new Date(rawDate) : null;
       const dateLabel =
-        typeof rawDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(rawDate)
-          ? rawDate
+        typeof rawDate === 'string' && /^\d{4}-\d{2}-\d{2}/.test(rawDate)
+          ? rawDate.slice(0, 10)
           : parsedDate && !Number.isNaN(parsedDate.getTime())
             ? toLocalDateKey(parsedDate)
             : String(rawDate || '').slice(0, 10) || '-';
 
-      const amount = isDeposit
-        ? Number(item.cash_in || item.amount || 0)
-        : Number(item.cash_out || item.amount || 0);
+      const amount = isMemo
+        ? Number(item.amount || 0)
+        : isDeposit
+          ? Number(item.cash_in || item.amount || 0)
+          : Number(item.cash_out || item.amount || 0);
 
       return {
         date: dateLabel,
-        direction: isDeposit ? 'INFLOW' : 'OUTFLOW',
-        description: item.description || (isDeposit ? 'Cash Inflow' : 'Cash Outflow'),
+        direction: isMemo ? 'MEMO' : isDeposit ? 'INFLOW' : 'OUTFLOW',
+        description: item.description || (isMemo ? 'Bank Settlement (Non-Cash)' : isDeposit ? 'Cash Inflow' : 'Cash Outflow'),
         amount: Math.round(Math.abs(amount) * 100) / 100,
       };
     });
@@ -341,6 +486,17 @@ export const CashBookModal: React.FC<CashBookModalProps> = ({ isOpen, onClose })
             </div>
           </div>
           <div className="flex items-center gap-2">
+            {canManageCashInflow && (
+              <button
+                type="button"
+                onClick={openAddCashModal}
+                title="Add Opening Cash (Galla) or Owner Cash Deposit"
+                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs shadow-xs transition-colors cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
+                <span>Add Cash</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={handleDownloadPdf}
@@ -579,24 +735,45 @@ export const CashBookModal: React.FC<CashBookModalProps> = ({ isOpen, onClose })
                     const hasLineItems = Array.isArray(item.order_details) && item.order_details.length > 0;
                     const isRefund = item.entry_type === 'CUSTOMER REFUND' || Number(item.amount) < 0;
 
-                    const dateStr = item.date
-                      ? new Date(item.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
-                      : new Date(item.created_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+                    const formatLocalRowDate = (raw: string | undefined) => {
+                      if (!raw) return '';
+                      const s = String(raw);
+                      if (/^\d{4}-\d{2}-\d{2}/.test(s)) {
+                        const [y, m, d] = s.slice(0, 10).split('-').map(Number);
+                        return new Date(y, m - 1, d).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+                      }
+                      return new Date(s).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+                    };
+                    const dateStr = item.is_owner_cash_inflow && item.date
+                      ? formatLocalRowDate(item.date)
+                      : item.date
+                        ? formatLocalRowDate(item.date)
+                        : formatLocalRowDate(item.created_at);
 
-                    const isDeposit = item.transaction_type === 'DEPOSIT' || Number(item.cash_in || 0) > 0 || (item.entry_type && item.entry_type.includes('SALE'));
-                    const isPos = item.source === 'POS' || item.source_type === 'POS' || (item.entry_type && item.entry_type.includes('POS'));
-                    const isWithdrawal = item.transaction_type === 'WITHDRAWAL' || Number(item.cash_out || 0) > 0 || item.source === 'OUTFLOW';
+                    const isOwnerCash = Boolean(item.is_owner_cash_inflow || item.entry_type === 'OWNER CASH INFLOW');
+                    const isMemo = Boolean(item.is_non_cash_memo || item.transaction_type === 'MEMO' || item.source === 'BANK_MEMO');
+                    const isDeposit = !isMemo && (item.transaction_type === 'DEPOSIT' || Number(item.cash_in || 0) > 0 || (item.entry_type && item.entry_type.includes('SALE')));
+                    const isPos = item.source === 'POS' || item.source_type === 'POS' || (item.entry_type ? /\bPOS\b/i.test(item.entry_type) : false);
+                    const isWithdrawal = !isMemo && (item.transaction_type === 'WITHDRAWAL' || Number(item.cash_out || 0) > 0 || item.source === 'OUTFLOW');
 
-                    const amountVal = isDeposit
-                      ? Number(item.cash_in || item.amount || 0)
-                      : Number(item.cash_out || item.amount || 0);
+                    const amountVal = isMemo
+                      ? Number(item.amount || 0)
+                      : isDeposit
+                        ? Number(item.cash_in || item.amount || 0)
+                        : Number(item.cash_out || item.amount || 0);
 
                     return [
                       /* Parent Row */
                       <tr
                         key={item.id}
                         onClick={() => toggleRow(item.id)}
-                        className="hover:bg-slate-50/80 transition-colors cursor-pointer dark:hover:bg-[#1A1E2E]"
+                        className={`transition-colors cursor-pointer ${
+                          isMemo
+                            ? 'bg-indigo-50/40 hover:bg-indigo-50/80 dark:bg-indigo-950/20 dark:hover:bg-indigo-950/40'
+                            : isOwnerCash
+                              ? 'bg-amber-50/35 hover:bg-amber-50/75 dark:bg-amber-950/15 dark:hover:bg-amber-950/30'
+                              : 'hover:bg-slate-50/80 dark:hover:bg-[#1A1E2E]'
+                        }`}
                       >
                         <td className="px-3 py-2 text-center">
                           {hasLineItems ? (
@@ -613,7 +790,16 @@ export const CashBookModal: React.FC<CashBookModalProps> = ({ isOpen, onClose })
                           {dateStr}
                         </td>
                         <td className="px-3 py-2 font-bold whitespace-nowrap">
-                          {isDeposit && isPos ? (
+                          {isMemo ? (
+                            <span className="px-2 py-0.5 rounded text-[10px] bg-indigo-100 text-indigo-800 border border-indigo-200 font-semibold inline-flex items-center gap-1 dark:bg-indigo-950/60 dark:text-indigo-300 dark:border-indigo-500/50">
+                              BANK TRANSFER
+                            </span>
+                          ) : isOwnerCash ? (
+                            <span className="px-2 py-0.5 rounded text-[10px] bg-amber-100 text-amber-900 border border-amber-300 font-bold inline-flex items-center gap-1 dark:bg-amber-950/70 dark:text-amber-300 dark:border-amber-500/50">
+                              <Wallet className="w-2.5 h-2.5 text-amber-700 dark:text-amber-400" />
+                              OWNER CASH INFLOW
+                            </span>
+                          ) : isDeposit && isPos ? (
                             <span className="px-2 py-0.5 rounded text-[10px] bg-emerald-100 text-emerald-800 border border-emerald-200 font-semibold inline-flex items-center gap-1 dark:bg-emerald-950/60 dark:text-emerald-400 dark:border-emerald-500/50">
                               <ShoppingBag className="w-2.5 h-2.5" />
                               POS SALE
@@ -623,6 +809,11 @@ export const CashBookModal: React.FC<CashBookModalProps> = ({ isOpen, onClose })
                               <span className="px-2 py-0.5 rounded text-[10px] bg-purple-100 text-purple-800 border border-purple-200 font-semibold inline-flex items-center gap-1 dark:bg-purple-950/60 dark:text-purple-300 dark:border-purple-500/50">
                                 <Sparkles className="w-2.5 h-2.5 text-purple-600 dark:text-purple-400" />
                                 OWNER CAPITAL
+                              </span>
+                            ) : item.entry_type === 'CUSTOMER ADVANCE' ? (
+                              <span className="px-2 py-0.5 rounded text-[10px] bg-amber-100 text-amber-800 border border-amber-200 font-semibold inline-flex items-center gap-1 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-500/50">
+                                <ArrowDownLeft className="w-2.5 h-2.5 text-amber-600 dark:text-amber-400" />
+                                CUSTOMER ADVANCE
                               </span>
                             ) : (
                               <span className="px-2 py-0.5 rounded text-[10px] bg-blue-100 text-blue-800 border border-blue-200 font-semibold inline-flex items-center gap-1 dark:bg-blue-950/60 dark:text-blue-300 dark:border-blue-500/50">
@@ -638,10 +829,48 @@ export const CashBookModal: React.FC<CashBookModalProps> = ({ isOpen, onClose })
                           )}
                         </td>
                         <td className="px-3 py-2 font-medium text-slate-800 dark:text-white">
-                          {item.description}
+                          <div className="flex items-center justify-between gap-2">
+                            <div>
+                              <span>{item.description}</span>
+                              {isOwnerCash && (
+                                <span className="ml-2 text-[10px] font-semibold text-amber-700 dark:text-amber-300/90">
+                                  • Non-Sale ({item.created_by_label || 'Owner'})
+                                </span>
+                              )}
+                            </div>
+                            {isOwnerCash && canManageCashInflow && (
+                              <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
+                                <button
+                                  type="button"
+                                  onClick={(e) => openEditCashModal(item, e)}
+                                  title="Edit Owner Cash Inflow"
+                                  aria-label="Edit Owner Cash Inflow"
+                                  className="p-1 rounded-md text-amber-700 hover:bg-amber-100 border border-transparent hover:border-amber-300 transition-colors cursor-pointer dark:text-amber-300 dark:hover:bg-amber-900/40"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setDeletingInflow(item);
+                                  }}
+                                  title="Delete Owner Cash Inflow"
+                                  aria-label="Delete Owner Cash Inflow"
+                                  className="p-1 rounded-md text-rose-600 hover:bg-rose-100 border border-transparent hover:border-rose-300 transition-colors cursor-pointer dark:text-rose-400 dark:hover:bg-rose-900/40"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            )}
+                          </div>
                         </td>
                         <td className="px-3 py-2 text-right font-mono font-bold whitespace-nowrap">
-                          {isDeposit ? (
+                          {isMemo ? (
+                            <span className="text-indigo-700 dark:text-indigo-300" title="Credited to Bank Account (Not counted in Cash Inflow)">
+                              Rs. {amountVal.toLocaleString()} (Via Bank)
+                            </span>
+                          ) : isDeposit ? (
                             <span className="text-emerald-600 dark:text-emerald-400">
                               +Rs. {amountVal.toLocaleString()}
                             </span>
@@ -769,6 +998,175 @@ export const CashBookModal: React.FC<CashBookModalProps> = ({ isOpen, onClose })
           </button>
         </div>
       </div>
+
+      {/* Add / Edit Owner Cash Inflow Modal */}
+      {isInflowModalOpen && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-950/65 backdrop-blur-xs"
+          onClick={() => !isSavingInflow && setIsInflowModalOpen(false)}
+        >
+          <div
+            className="bg-white dark:bg-[#161925] rounded-2xl border border-amber-200 dark:border-amber-500/30 shadow-2xl w-full max-w-md overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Wallet className="w-5 h-5" />
+                <div>
+                  <h3 className="text-sm font-black">
+                    {editingInflow ? 'Edit Owner Cash Inflow' : 'Add Cash (Opening Galla / Deposit)'}
+                  </h3>
+                  <p className="text-[11px] font-semibold text-slate-900/80">
+                    Recorded by {user?.name || 'Owner'} • Cash Drawer Only
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={isSavingInflow}
+                onClick={() => setIsInflowModalOpen(false)}
+                className="p-1 rounded-lg hover:bg-black/10 transition-colors cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveCashInflow} className="p-5 space-y-4">
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900 font-medium dark:bg-amber-950/30 dark:border-amber-500/30 dark:text-amber-200">
+                Adds directly to <strong>Cash in Drawer (Galla)</strong> & Audit Ledger only. Does <strong>not</strong> affect Sales, Profit/Loss, COGS, or Customer/Party ledgers.
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-200 mb-1">
+                  Amount (PKR) <span className="text-rose-500">*</span>
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  required
+                  value={inflowAmount}
+                  onChange={(e) => setInflowAmount(e.target.value)}
+                  placeholder="e.g. 5000"
+                  className="w-full px-3 py-2 text-sm font-bold font-mono rounded-xl border border-slate-300 dark:border-[#2D3349] dark:bg-[#0F111A] dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-500"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-200 mb-1">
+                    Date (Local) <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={inflowDate}
+                    onChange={(e) => setInflowDate(e.target.value)}
+                    className="w-full px-3 py-2 text-xs font-bold rounded-xl border border-slate-300 dark:border-[#2D3349] dark:bg-[#0F111A] dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-200 mb-1">
+                    Type / Category <span className="text-rose-500">*</span>
+                  </label>
+                  <select
+                    value={inflowCategory}
+                    onChange={(e) => setInflowCategory(e.target.value)}
+                    className="w-full px-3 py-2 text-xs font-bold rounded-xl border border-slate-300 dark:border-[#2D3349] dark:bg-[#0F111A] dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-500 cursor-pointer"
+                  >
+                    {OWNER_CASH_CATEGORIES.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-200 mb-1">
+                  Note / Description (Optional)
+                </label>
+                <textarea
+                  rows={2}
+                  value={inflowNote}
+                  onChange={(e) => setInflowNote(e.target.value)}
+                  placeholder="e.g. Morning change for drawer / cash float..."
+                  className="w-full px-3 py-2 text-xs rounded-xl border border-slate-300 dark:border-[#2D3349] dark:bg-[#0F111A] dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-500 resize-none"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-[#23283B]">
+                <button
+                  type="button"
+                  disabled={isSavingInflow}
+                  onClick={() => setIsInflowModalOpen(false)}
+                  className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 dark:bg-[#0F111A] dark:text-slate-300 dark:hover:bg-[#1E2438] cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingInflow}
+                  className="px-4 py-2 rounded-xl text-xs font-black bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-sm transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  {isSavingInflow ? 'Saving...' : editingInflow ? 'Update Cash Entry' : 'Save Cash Inflow'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Confirmation Modal */}
+      {deletingInflow && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-950/65 backdrop-blur-xs"
+          onClick={() => !isDeletingInflow && setDeletingInflow(null)}
+        >
+          <div
+            className="bg-white dark:bg-[#161925] rounded-2xl border border-rose-200 dark:border-rose-500/40 shadow-2xl w-full max-w-sm overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 bg-rose-600 text-white flex items-center gap-2">
+              <AlertTriangle className="w-5 h-5" />
+              <h3 className="text-sm font-black">Confirm Delete Cash Inflow</h3>
+            </div>
+            <div className="p-5 space-y-3">
+              <p className="text-xs text-slate-600 dark:text-slate-300">
+                Deleting this entry will atomically deduct{' '}
+                <strong className="font-mono text-rose-600 dark:text-rose-400">
+                  Rs. {Number(deletingInflow.cash_in || deletingInflow.amount || 0).toLocaleString()}
+                </strong>{' '}
+                from your <strong>Cash in Drawer (Galla)</strong> balance.
+              </p>
+              <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#0F111A] border border-slate-200 dark:border-[#23283B] text-xs">
+                <div className="font-bold text-slate-800 dark:text-white">{deletingInflow.description}</div>
+                <div className="text-[11px] text-slate-500 font-mono mt-0.5">{String(deletingInflow.date || '').slice(0, 10)}</div>
+              </div>
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  disabled={isDeletingInflow}
+                  onClick={() => setDeletingInflow(null)}
+                  className="px-3.5 py-1.5 rounded-xl text-xs font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 dark:bg-[#0F111A] dark:text-slate-300 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={isDeletingInflow}
+                  onClick={handleConfirmDeleteInflow}
+                  className="px-4 py-1.5 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white shadow-xs cursor-pointer disabled:opacity-50"
+                >
+                  {isDeletingInflow ? 'Deleting...' : 'Delete & Reverse Balance'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

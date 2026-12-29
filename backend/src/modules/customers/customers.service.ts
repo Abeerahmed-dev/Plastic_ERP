@@ -7,6 +7,8 @@ import {
   updateCustomer,
   updateCustomerLedgerNote,
   softDeleteCustomer,
+  restoreCustomer as repoRestoreCustomer,
+  permanentDeleteCustomer as repoPermanentDeleteCustomer,
   CustomerWithBalance,
 } from './customers.repository';
 import { PaginationMeta } from '../../shared/apiResponse';
@@ -67,12 +69,27 @@ export async function editCustomer(
   return updated;
 }
 
-export async function deactivateCustomer(id: string): Promise<void> {
+export async function deactivateCustomer(id: string, actorLabel = 'System'): Promise<CustomerWithBalance | undefined> {
   const customer = await getCustomer(id);
   if (customer.name === 'Walk-in Cash Customer') {
     throw new ValidationError("Cannot delete or deactivate 'Walk-in Cash Customer'");
   }
-  await softDeleteCustomer(id);
+  return softDeleteCustomer(id, actorLabel);
+}
+
+export async function restoreCustomer(id: string): Promise<CustomerWithBalance> {
+  await getCustomer(id);
+  const restored = await repoRestoreCustomer(id);
+  if (!restored) throw new NotFoundError('Customer');
+  return restored;
+}
+
+export async function permanentDeleteCustomer(id: string): Promise<void> {
+  const customer = await getCustomer(id);
+  if (customer.name === 'Walk-in Cash Customer') {
+    throw new ValidationError("Cannot delete 'Walk-in Cash Customer'");
+  }
+  await repoPermanentDeleteCustomer(id);
 }
 
 export async function fetchCustomerStatement(id: string) {

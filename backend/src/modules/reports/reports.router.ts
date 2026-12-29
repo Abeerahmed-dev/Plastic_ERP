@@ -21,6 +21,9 @@ import {
   getCashLedgerController,
   getPdcController,
   getIssuedPdcController,
+  createOwnerCashInflowController,
+  updateOwnerCashInflowController,
+  deleteOwnerCashInflowController,
 } from './reports.controller';
 
 const router = Router();
@@ -46,7 +49,10 @@ router.get('/income-statement/returns-detail', verifyRole(['OWNER', 'ADMIN']), g
 router.get('/income-statement', verifyRole(['OWNER', 'ADMIN']), getIncomeStatementController);
 router.get('/margin-analytics', verifyRole(['OWNER', 'ADMIN']), getMarginAnalyticsController);
 router.get('/inventory-valuation', verifyRole(['OWNER', 'ADMIN', 'CASHIER', 'ACCOUNTANT']), getInventoryValuationController);
-router.get('/cash-ledger', verifyRole(['OWNER', 'ADMIN']), getCashLedgerController);
+router.get('/cash-ledger', verifyRole(['OWNER', 'ADMIN', 'ACCOUNTANT']), getCashLedgerController);
+router.post('/cash-inflows', verifyRole(['OWNER', 'ADMIN']), createOwnerCashInflowController);
+router.put('/cash-inflows/:id', verifyRole(['OWNER', 'ADMIN']), updateOwnerCashInflowController);
+router.delete('/cash-inflows/:id', verifyRole(['OWNER', 'ADMIN']), deleteOwnerCashInflowController);
 router.get('/profit', verifyRole(['OWNER', 'ADMIN']), getProfitMatrixController);
 router.get('/sales-margin', verifyRole(['OWNER', 'ADMIN']), getMarginAnalyticsController);
 

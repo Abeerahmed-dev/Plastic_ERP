@@ -1,6 +1,6 @@
 export interface CashPdfEntryInput {
   date: string;
-  direction: 'INFLOW' | 'OUTFLOW';
+  direction: 'INFLOW' | 'OUTFLOW' | 'MEMO';
   description: string;
   amount: number;
 }
@@ -361,11 +361,12 @@ export function buildCashInflowOutflowPdfBytes(options: CashPdfOptions): Uint8Ar
         rgb: [0.32, 0.37, 0.45],
       });
 
+      const isMemo = entry.direction === 'MEMO';
       const isInflow = entry.direction === 'INFLOW';
-      page.drawText(isInflow ? 'INFLOW' : 'OUTFLOW', colTypeX + 6, firstBaseline, {
+      page.drawText(isMemo ? 'BANK' : isInflow ? 'INFLOW' : 'OUTFLOW', colTypeX + 6, firstBaseline, {
         fontSize: 7.8,
         bold: true,
-        rgb: isInflow ? [0.02, 0.47, 0.34] : [0.78, 0.12, 0.25],
+        rgb: isMemo ? [0.18, 0.35, 0.72] : isInflow ? [0.02, 0.47, 0.34] : [0.78, 0.12, 0.25],
       });
 
       descLines.forEach((line, lineIdx) => {
@@ -375,7 +376,21 @@ export function buildCashInflowOutflowPdfBytes(options: CashPdfOptions): Uint8Ar
         });
       });
 
-      if (isInflow) {
+      if (isMemo) {
+        page.drawText(`${formatRsAmount(entry.amount)} (Bank)`, colInX, firstBaseline, {
+          fontSize: 8.0,
+          bold: true,
+          rgb: [0.18, 0.35, 0.72],
+          align: 'right',
+          boxWidth: colInW - 6,
+        });
+        page.drawText('-', colOutX, firstBaseline, {
+          fontSize: 8.5,
+          rgb: [0.6, 0.64, 0.7],
+          align: 'right',
+          boxWidth: colOutW - 6,
+        });
+      } else if (isInflow) {
         page.drawText(formatRsAmount(entry.amount), colInX, firstBaseline, {
           fontSize: 8.5,
           bold: true,

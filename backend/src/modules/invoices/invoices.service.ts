@@ -1,9 +1,14 @@
 import * as invoicesRepo from './invoices.repository';
-import { CreateInvoiceInput, CreateSalesReturnInput } from './invoices.schemas';
+import { CreateInvoiceInput, CreateSalesReturnInput, UpdateInvoiceInput } from './invoices.schemas';
 import { NotFoundError } from '../../shared/errors';
 
 export async function createInvoice(input: CreateInvoiceInput, userId?: string) {
   const invoiceId = await invoicesRepo.createInvoiceWithItems(input, undefined, userId);
+  return await getInvoice(invoiceId);
+}
+
+export async function updateInvoice(id: string, input: UpdateInvoiceInput, userId?: string, actorLabel?: string) {
+  const invoiceId = await invoicesRepo.updateInvoiceWithItems(id, input, userId, actorLabel);
   return await getInvoice(invoiceId);
 }
 

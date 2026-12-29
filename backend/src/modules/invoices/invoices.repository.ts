@@ -1,6 +1,6 @@
 import db from '../../db/knex';
 import { Knex } from 'knex';
-import { CreateInvoiceInput, CreateSalesReturnInput } from './invoices.schemas';
+import { CreateInvoiceInput, CreateSalesReturnInput, UpdateInvoiceInput } from './invoices.schemas';
 import { estimateOverdraftCogs, getLatestMarketBatchPrice } from '../../shared/overdraftPricing';
 import { ValidationError, NotFoundError, ConflictError } from '../../shared/errors';
 import { isPcsUnit, isWholeNumberQty, normalizeProductUnit } from '../../shared/productUnit';
@@ -25,7 +25,7 @@ export function isWalkInCustomer(
   parentInvoice?: { walk_in_customer_name?: string | null } | null
 ): boolean {
   if (!customer) return false;
-  if (Boolean(customer.is_walk_in)) return true;
+  if (customer.is_walk_in) return true;
   if (parentInvoice?.walk_in_customer_name && String(parentInvoice.walk_in_customer_name).trim() !== '') {
     return true;
   }
@@ -1588,7 +1588,7 @@ export async function processSalesReturn(
 
 export async function findAllInvoices(filter?: { created_by?: string; is_pos_only?: boolean; include_voided?: boolean }) {
   const query = db('sales_invoices as si')
-    .join('customers as c', 'si.customer_id', 'c.id')
+    .leftJoin('customers as c', 'si.customer_id', 'c.id')
     .leftJoin('users as u', 'si.created_by', 'u.id')
     .leftJoin('roles as r', 'u.role_id', 'r.id')
     .where(function() {
@@ -1610,6 +1610,8 @@ export async function findAllInvoices(filter?: { created_by?: string; is_pos_onl
   const hasBalanceDue = await db.schema.hasColumn('sales_invoices', 'balance_due');
   const hasReturnsCol = await db.schema.hasColumn('sales_invoices', 'has_returns');
   const hasOfflineIdCol = await db.schema.hasColumn('sales_invoices', 'offline_id');
+  const hasCustSnap = await db.schema.hasColumn('sales_invoices', 'customer_name_snapshot');
+  const hasCustIsDeleted = await db.schema.hasColumn('customers', 'is_deleted');
 
   const selectColumns = [
     'si.id',
@@ -1629,17 +1631,33 @@ export async function findAllInvoices(filter?: { created_by?: string; is_pos_onl
     'si.parent_invoice_id',
     'si.return_reason',
     'si.created_by',
-    'c.id as customer_id',
-    'c.name as customer_name',
-    'c.code as customer_code',
-    'c.city as city',
-    'c.city as customer_city',
+    'si.customer_id',
+    hasCustSnap
+      ? db.raw("COALESCE(c.name, si.customer_name_snapshot, 'Deleted Customer') as customer_name")
+      : 'c.name as customer_name',
+    hasCustSnap
+      ? db.raw("COALESCE(c.code, si.customer_code_snapshot, '—') as customer_code")
+      : 'c.code as customer_code',
+    hasCustSnap
+      ? db.raw('COALESCE(c.city, si.customer_city_snapshot) as city')
+      : 'c.city as city',
+    hasCustSnap
+      ? db.raw('COALESCE(c.city, si.customer_city_snapshot) as customer_city')
+      : 'c.city as customer_city',
+    hasCustIsDeleted && hasCustSnap
+      ? db.raw('COALESCE(c.is_deleted, si.customer_deleted_permanent, false) as customer_is_deleted')
+      : hasCustIsDeleted
+        ? db.raw('COALESCE(c.is_deleted, false) as customer_is_deleted')
+        : db.raw('false as customer_is_deleted'),
     'u.name as created_by_name',
     'r.name as created_by_role',
   ];
+  const hasUpdatedByCol = await db.schema.hasColumn('sales_invoices', 'updated_by');
+  selectColumns.push('c.customer_type as customer_type', 'si.updated_at');
   if (hasBalanceDue) selectColumns.push('si.balance_due');
   if (hasReturnsCol) selectColumns.push('si.has_returns');
   if (hasOfflineIdCol) selectColumns.push('si.offline_id');
+  if (hasUpdatedByCol) selectColumns.push('si.updated_by');
 
   const rows = await query
     .select(selectColumns)
@@ -1850,18 +1868,31 @@ export async function findAllInvoices(filter?: { created_by?: string; is_pos_onl
 }
 
 export async function findInvoiceById(id: string) {
+  const hasCustSnap = await db.schema.hasColumn('sales_invoices', 'customer_name_snapshot');
+  const hasCustIsDeleted = await db.schema.hasColumn('customers', 'is_deleted');
   const invoice = await db('sales_invoices as si')
-    .join('customers as c', 'si.customer_id', 'c.id')
+    .leftJoin('customers as c', 'si.customer_id', 'c.id')
     .leftJoin('users as u', 'si.created_by', 'u.id')
     .leftJoin('roles as r', 'u.role_id', 'r.id')
     .where('si.id', id)
     .select(
       'si.*',
-      'c.name as customer_name',
-      'c.code as customer_code',
+      hasCustSnap
+        ? db.raw("COALESCE(c.name, si.customer_name_snapshot, 'Deleted Customer') as customer_name")
+        : 'c.name as customer_name',
+      hasCustSnap
+        ? db.raw("COALESCE(c.code, si.customer_code_snapshot, '—') as customer_code")
+        : 'c.code as customer_code',
       'c.phone as customer_phone',
-      'c.city as customer_city',
+      hasCustSnap
+        ? db.raw('COALESCE(c.city, si.customer_city_snapshot) as customer_city')
+        : 'c.city as customer_city',
       'c.customer_type as customer_type',
+      hasCustIsDeleted && hasCustSnap
+        ? db.raw('COALESCE(c.is_deleted, si.customer_deleted_permanent, false) as customer_is_deleted')
+        : hasCustIsDeleted
+          ? db.raw('COALESCE(c.is_deleted, false) as customer_is_deleted')
+          : db.raw('false as customer_is_deleted'),
       'u.name as created_by_name',
       'r.name as created_by_role'
     )
@@ -1885,7 +1916,7 @@ export async function findInvoiceById(id: string) {
 
   // Fetch child credit notes if any exist against this parent invoice
   const creditNotesRows = await db('sales_invoices as si')
-    .join('customers as c', 'si.customer_id', 'c.id')
+    .leftJoin('customers as c', 'si.customer_id', 'c.id')
     .where('si.parent_invoice_id', id)
     .where(function() {
       this.where('si.invoice_type', 'CREDIT_NOTE')
@@ -1895,8 +1926,12 @@ export async function findInvoiceById(id: string) {
     .whereNotIn('si.status', ['CANCELLED', 'VOID'])
     .select(
       'si.*',
-      'c.name as customer_name',
-      'c.code as customer_code'
+      hasCustSnap
+        ? db.raw("COALESCE(c.name, si.customer_name_snapshot, 'Deleted Customer') as customer_name")
+        : 'c.name as customer_name',
+      hasCustSnap
+        ? db.raw("COALESCE(c.code, si.customer_code_snapshot, '—') as customer_code")
+        : 'c.code as customer_code'
     )
     .orderBy('si.created_at', 'asc');
 
@@ -3076,5 +3111,734 @@ export async function voidInvoice(
 }
 
 export const voidSalesInvoice = voidInvoice;
+
+/**
+ * Atomic Sales Invoice Edit with full stock, FIFO batch, customer ledger, and payment reconciliation.
+ */
+export async function updateInvoiceWithItems(
+  invoiceId: string,
+  input: UpdateInvoiceInput,
+  userId?: string,
+  actorLabel = 'System',
+): Promise<string> {
+  return await db.transaction(async (trx) => {
+    const existing = await trx('sales_invoices').where({ id: invoiceId }).forUpdate().first();
+    if (!existing) {
+      throw new NotFoundError('Invoice not found');
+    }
+
+    if (
+      existing.invoice_type === 'CREDIT_NOTE' ||
+      existing.invoice_type === 'RETURN' ||
+      String(existing.invoice_number || '').startsWith('CN-')
+    ) {
+      throw new ValidationError('Credit Notes / Returns cannot be edited');
+    }
+
+    if (existing.status === 'VOID' || existing.status === 'CANCELLED') {
+      throw new ValidationError('Voided or cancelled invoices cannot be edited');
+    }
+
+    const childCreditNotes = await trx('sales_invoices')
+      .where('parent_invoice_id', invoiceId)
+      .whereNotIn('status', ['CANCELLED', 'VOID'])
+      .select('id');
+    if (Boolean(existing.has_returns) || childCreditNotes.length > 0) {
+      throw new ValidationError('Returned invoices cannot be edited');
+    }
+
+    const sanitizedItems = (input.items || []).filter((item: any) => Number(item.quantity || 0) > 0);
+    if (sanitizedItems.length === 0) {
+      throw new ValidationError('At least one item with positive quantity is required');
+    }
+
+    // Resolve customer
+    let customerId = input.customer_id ? String(input.customer_id).trim() : '';
+    const walkInCustomerName = input.walk_in_customer_name ? String(input.walk_in_customer_name).trim() : null;
+
+    if (!customerId && walkInCustomerName) {
+      let walkInCust = await trx('customers')
+        .where({ name: 'Walk-in Cash Customer', customer_type: 'CASH' })
+        .first();
+      if (!walkInCust) {
+        walkInCust = await trx('customers').whereILike('name', '%Walk-In%').first();
+      }
+      if (!walkInCust) {
+        throw new NotFoundError('Walk-in Cash Customer account');
+      }
+      customerId = walkInCust.id;
+    }
+
+    if (!customerId) {
+      throw new ValidationError('Customer or Walk-in Customer Name is required');
+    }
+
+    const targetCustomer = await trx('customers').where({ id: customerId }).first();
+    if (!targetCustomer) {
+      throw new NotFoundError('Customer');
+    }
+    const isPosBill = String(existing.invoice_number || '').toUpperCase().startsWith('POS-');
+    const isCashCustomer =
+      targetCustomer.customer_type === 'CASH' ||
+      isWalkInCustomer(targetCustomer, { walk_in_customer_name: walkInCustomerName }) ||
+      (isPosBill && Boolean(walkInCustomerName || (input as any).payment_method || (input as any).payment_account_id));
+
+    // Calculate new invoice subtotal & grand total
+    let subtotal = 0;
+    const preparedItems: Array<{
+      product: any;
+      product_id: string;
+      size: string;
+      quantity: number;
+      selected_unit: string;
+      unitMultiplier: number;
+      sold_kg: number;
+      unit_price: number;
+      total_price: number;
+    }> = [];
+
+    for (const item of sanitizedItems) {
+      const qty = Number(item.quantity);
+      const unitPrice = Number(item.unit_price || 0);
+      const lineTotal =
+        item.total !== undefined && item.total !== null
+          ? Number(item.total)
+          : item.total_price !== undefined && item.total_price !== null
+            ? Number(item.total_price)
+            : Math.round(qty * unitPrice * 100) / 100;
+
+      subtotal = Math.round((subtotal + lineTotal) * 100) / 100;
+
+      const product = await trx('products as p')
+        .leftJoin('categories as c', 'p.category_id', 'c.id')
+        .where('p.id', item.product_id)
+        .select(
+          'p.id',
+          'p.name',
+          'p.name_urdu',
+          'p.size',
+          'p.base_unit',
+          'p.total_stock_kg',
+          'p.rolling_avg_cost_per_kg',
+          'p.cost_price',
+          'p.min_markup_percent',
+          'c.bag_weight_kg',
+        )
+        .first();
+
+      if (!product) {
+        throw new NotFoundError(`Product ${item.product_id}`);
+      }
+
+      const productBaseUnit = normalizeProductUnit(product.base_unit);
+      const rawSelectedUnit = String(item.selected_unit || '').trim();
+      if (productBaseUnit === 'PCS' && !isWholeNumberQty(qty)) {
+        throw new ValidationError(`"${product.name}" is sold in Pieces (PCS), so quantity must be a whole number.`);
+      }
+      const selected_unit = productBaseUnit === 'PCS' ? 'PCS' : (rawSelectedUnit || 'KG');
+      const itemSize =
+        item.size && String(item.size).trim().length > 0
+          ? String(item.size).trim()
+          : (product.size && String(product.size).trim().length > 0 ? String(product.size).trim() : 'Standard');
+      const bagWeight = Number(product.bag_weight_kg || 25.0);
+      const unitMultiplier =
+        productBaseUnit === 'PCS'
+          ? 1.0
+          : selected_unit.toLowerCase() === 'bag' || selected_unit.toLowerCase() === 'bora'
+            ? bagWeight
+            : 1.0;
+
+      preparedItems.push({
+        product,
+        product_id: product.id,
+        size: itemSize,
+        quantity: qty,
+        selected_unit,
+        unitMultiplier,
+        sold_kg: qty * unitMultiplier,
+        unit_price: unitPrice,
+        total_price: lineTotal,
+      });
+    }
+
+    const discount = Math.round(Number(input.discount || 0) * 100) / 100;
+    const deliveryCharge = Math.round(Number(input.delivery_charge || 0) * 100) / 100;
+    const slipCharges = Math.round(Number(input.slip_charges ?? existing.slip_charges ?? 0) * 100) / 100;
+    const newGrandTotal = Math.round((Math.max(0, subtotal - discount) + deliveryCharge + slipCharges) * 100) / 100;
+
+    const alreadyPaid = Math.round(Number(existing.paid_amount || 0) * 100) / 100;
+    const customerChanged = existing.customer_id !== customerId;
+
+    if (!isCashCustomer && !customerChanged && newGrandTotal + 0.001 < alreadyPaid) {
+      throw new ValidationError(
+        `New Grand Total (Rs. ${newGrandTotal.toLocaleString()}) cannot be less than Already Paid Amount (Rs. ${alreadyPaid.toLocaleString()}).`,
+      );
+    }
+
+    // ── Step 1: Reverse Old Stock, Batches & Pending Deliveries ──
+    const oldItems = await trx('sales_invoice_items').where('invoice_id', invoiceId).select('*');
+    const oldItemIds = oldItems.map((i: any) => i.id).filter(Boolean);
+
+    const hasPendingTable = await trx.schema.hasTable('pending_deliveries');
+    const pendingByItemId = new Map<string, number>();
+    if (hasPendingTable && oldItemIds.length > 0) {
+      const pendingRows = await trx('pending_deliveries')
+        .where('sales_invoice_id', invoiceId)
+        .select('sales_invoice_item_id', 'pending_qty', 'fulfilled_qty');
+      for (const pr of pendingRows) {
+        if (pr.sales_invoice_item_id) {
+          const unfulfilled = Math.max(0, Number(pr.pending_qty || 0) - Number(pr.fulfilled_qty || 0));
+          pendingByItemId.set(
+            pr.sales_invoice_item_id,
+            (pendingByItemId.get(pr.sales_invoice_item_id) || 0) + unfulfilled,
+          );
+        }
+      }
+      await trx('pending_deliveries').where('sales_invoice_id', invoiceId).del();
+    }
+
+    for (const oldItem of oldItems) {
+      const netKg = Number(oldItem.net_kg_processed || 0);
+      if (oldItem.product_id && netKg > 0) {
+        const unfulfilledPending = pendingByItemId.get(oldItem.id) || 0;
+        const physicalDeductedKg = Math.max(0, netKg - unfulfilledPending);
+        if (physicalDeductedKg > 0) {
+          await trx('products')
+            .where('id', oldItem.product_id)
+            .update({
+              total_stock_kg: trx.raw('COALESCE(total_stock_kg, 0) + ?', [physicalDeductedKg]),
+              updated_at: new Date(),
+            });
+          await trx('inventory_transactions').insert({
+            product_id: oldItem.product_id,
+            transaction_type: 'RETURN',
+            quantity_kg: physicalDeductedKg,
+            unit_cost: Number(oldItem.applied_cogs_per_kg || 0),
+            total_asset_value: Math.round(physicalDeductedKg * Number(oldItem.applied_cogs_per_kg || 0) * 100) / 100,
+            capital_equity_value: 0,
+            notes: `Invoice Edit Reversal (${existing.invoice_number})`,
+            created_by: userId || null,
+          });
+        }
+      }
+    }
+
+    if (oldItemIds.length > 0) {
+      const hasJunction = await trx.schema.hasTable('sales_invoice_item_batches');
+      let restoredViaJunction = false;
+      if (hasJunction) {
+        const itemBatches = await trx('sales_invoice_item_batches').whereIn('sales_invoice_item_id', oldItemIds);
+        if (itemBatches.length > 0) {
+          restoredViaJunction = true;
+          for (const ib of itemBatches) {
+            const q = Number(ib.qty_deducted || 0);
+            if (q > 0 && ib.inventory_batch_id) {
+              await trx('inventory_batches')
+                .where('id', ib.inventory_batch_id)
+                .update({
+                  remaining_qty: trx.raw('COALESCE(remaining_qty, 0) + ?', [q]),
+                  status: 'ACTIVE',
+                  updated_at: new Date(),
+                });
+            }
+          }
+          await trx('sales_invoice_item_batches').whereIn('sales_invoice_item_id', oldItemIds).del();
+        }
+      }
+
+      if (!restoredViaJunction) {
+        for (const oldItem of oldItems) {
+          const q = Number(oldItem.quantity || 0);
+          if (oldItem.batch_id && q > 0) {
+            await trx('inventory_batches')
+              .where('id', oldItem.batch_id)
+              .update({
+                remaining_qty: trx.raw('COALESCE(remaining_qty, 0) + ?', [q]),
+                status: 'ACTIVE',
+                updated_at: new Date(),
+              });
+          }
+        }
+      }
+
+      await trx('sales_invoice_items').where('invoice_id', invoiceId).del();
+    }
+
+    // ── Step 2: Apply New Items & FIFO Stock Deduction ──
+    const newDbItems: any[] = [];
+    const newBatchDepletions: Array<{ itemIndex: number; depletions: Array<{ batch_id: string; qty_deducted: number; cogs_per_kg: number }> }> = [];
+    const newShortfalls: Array<{ itemIndex: number; product_id: string; missing_qty: number }> = [];
+
+    for (let idx = 0; idx < preparedItems.length; idx++) {
+      const pItem = preparedItems[idx];
+      const liveProduct = await trx('products')
+        .where({ id: pItem.product_id })
+        .forUpdate()
+        .select('id', 'name', 'total_stock_kg', 'rolling_avg_cost_per_kg', 'cost_price', 'min_markup_percent')
+        .first();
+
+      const liveStock = Math.max(0, Number(liveProduct?.total_stock_kg ?? 0));
+      const availableQty = Math.min(liveStock, pItem.sold_kg);
+      const missingQty = Math.max(0, pItem.sold_kg - availableQty);
+      const isDeferred = missingQty > 0;
+
+      let kgToDeduct = availableQty;
+      let totalAvailableCogs = 0;
+      let primaryBatchId: string | null = null;
+      const depletions: Array<{ batch_id: string; qty_deducted: number; cogs_per_kg: number }> = [];
+
+      if (availableQty > 0) {
+        const activeBuckets = await trx('inventory_batches')
+          .where('product_id', pItem.product_id)
+          .andWhere('remaining_qty', '>', 0)
+          .orderBy('created_at', 'asc');
+
+        for (const bucket of activeBuckets) {
+          if (kgToDeduct <= 0) break;
+          if (!primaryBatchId) primaryBatchId = bucket.id;
+
+          const available = Number(bucket.remaining_qty || 0);
+          const buyPrice = Number(bucket.batch_buy_price_per_kg ?? bucket.buy_price_per_kg ?? 0);
+          const qtyToTake = Math.min(available, kgToDeduct);
+          const newRemaining = available - qtyToTake;
+
+          await trx('inventory_batches')
+            .where('id', bucket.id)
+            .update({
+              remaining_qty: newRemaining,
+              status: newRemaining <= 0 ? 'DEPLETED' : 'ACTIVE',
+              updated_at: new Date(),
+            });
+
+          totalAvailableCogs += qtyToTake * buyPrice;
+          depletions.push({ batch_id: bucket.id, qty_deducted: qtyToTake, cogs_per_kg: buyPrice });
+          kgToDeduct -= qtyToTake;
+        }
+
+        await trx('products')
+          .where('id', pItem.product_id)
+          .update({
+            total_stock_kg: trx.raw('total_stock_kg - ?', [availableQty]),
+            updated_at: new Date(),
+          });
+
+        await trx('inventory_transactions').insert({
+          product_id: pItem.product_id,
+          transaction_type: 'SALE',
+          quantity_kg: availableQty,
+          unit_cost: availableQty > 0 ? totalAvailableCogs / availableQty : 0,
+          total_asset_value: Math.round(totalAvailableCogs * 100) / 100,
+          capital_equity_value: 0,
+          notes: `Invoice Edit Dispatch (${existing.invoice_number})`,
+          created_by: userId || null,
+        });
+      }
+
+      const { unitPrice: latestBatchPrice, estimatedCogs: missingEstimatedCogs } =
+        await estimateOverdraftCogs(trx, pItem.product_id, missingQty, pItem.product);
+      const estimatedCogs = Math.round((totalAvailableCogs + missingEstimatedCogs) * 100) / 100;
+      const actualCogs = Math.round(totalAvailableCogs * 100) / 100;
+      const appliedCogsPerKg =
+        pItem.sold_kg > 0
+          ? Math.round((estimatedCogs / pItem.sold_kg) * 10000) / 10000
+          : (latestBatchPrice || Number(pItem.product.rolling_avg_cost_per_kg || pItem.product.cost_price || 0));
+
+      newDbItems.push({
+        invoice_id: invoiceId,
+        product_id: pItem.product_id,
+        size: pItem.size,
+        batch_id: primaryBatchId,
+        quantity: pItem.quantity,
+        selected_unit: pItem.selected_unit,
+        actual_weight_per_unit: pItem.unitMultiplier,
+        net_kg_processed: pItem.sold_kg,
+        applied_cogs_per_kg: appliedCogsPerKg,
+        unit_price: pItem.unit_price,
+        total_price: pItem.total_price,
+        is_deferred: isDeferred,
+        estimated_cogs: estimatedCogs,
+        actual_cogs: actualCogs,
+        name_urdu: pItem.product.name_urdu || null,
+      });
+
+      if (depletions.length > 0) {
+        newBatchDepletions.push({ itemIndex: idx, depletions });
+      }
+      if (missingQty > 0) {
+        newShortfalls.push({ itemIndex: idx, product_id: pItem.product_id, missing_qty: missingQty });
+      }
+    }
+
+    const insertedItems = await trx('sales_invoice_items').insert(newDbItems).returning('*');
+
+    const hasJunction = await trx.schema.hasTable('sales_invoice_item_batches');
+    if (hasJunction && newBatchDepletions.length > 0) {
+      const lineageRows: any[] = [];
+      for (const bd of newBatchDepletions) {
+        const itemRow = insertedItems[bd.itemIndex];
+        if (!itemRow) continue;
+        for (const dep of bd.depletions) {
+          lineageRows.push({
+            sales_invoice_item_id: itemRow.id,
+            inventory_batch_id: dep.batch_id,
+            qty_deducted: dep.qty_deducted,
+            cogs_per_kg: dep.cogs_per_kg,
+          });
+        }
+      }
+      if (lineageRows.length > 0) {
+        await trx('sales_invoice_item_batches').insert(lineageRows);
+      }
+    }
+
+    if (hasPendingTable && newShortfalls.length > 0) {
+      for (const sf of newShortfalls) {
+        const itemRow = insertedItems[sf.itemIndex];
+        if (!itemRow) continue;
+        await trx('pending_deliveries').insert({
+          sales_invoice_id: invoiceId,
+          sales_invoice_item_id: itemRow.id,
+          product_id: sf.product_id,
+          pending_qty: sf.missing_qty,
+          fulfilled_qty: 0,
+          status: 'PENDING',
+        });
+      }
+    }
+
+    // ── Step 3: Reconcile Customer Ledger, Allocations & Cash/Bank/Contra Settlements ──
+    let finalPaidAmount = alreadyPaid;
+    const hasAllocations = await trx.schema.hasTable('payment_allocations');
+    const hasBankTxTable = await trx.schema.hasTable('bank_transactions');
+    const hasCdlTable = await trx.schema.hasTable('cash_drawer_ledger');
+
+    // Helper: Reverse every cash, bank, allocation, and contra payment tied directly to this invoice
+    const reverseExistingInvoiceSettlements = async () => {
+      const oldLinkedPmts = await trx('customer_payments').where('invoice_id', invoiceId).select('*');
+      if (oldLinkedPmts.length > 0) {
+        for (const pmt of oldLinkedPmts) {
+          if (pmt.bank_account_id) {
+            const amt = Number(pmt.amount || 0);
+            if (amt > 0) {
+              await trx('bank_accounts').where('id', pmt.bank_account_id).decrement('current_balance', amt);
+            }
+          }
+        }
+        if (oldLinkedPmts.some((p: any) => String(p.payment_method || '').toUpperCase() === 'DIRECT_TO_SUPPLIER')) {
+          await reverseDirectToSupplierContraPayments(trx, existing.invoice_number);
+        }
+        if (hasBankTxTable) {
+          await trx('bank_transactions')
+            .where('reference_id', invoiceId)
+            .where((qb) => {
+              qb.whereIn('source', ['SALES', 'POS', 'SALES_INVOICE'])
+                .orWhereIn('source_type', ['SALES', 'POS', 'SALES_INVOICE'])
+                .orWhereIn('category', ['SALES', 'POS']);
+            })
+            .del();
+        }
+        if (hasCdlTable) {
+          await trx('cash_drawer_ledger').where('reference_id', invoiceId).del();
+        }
+        const linkedIds = oldLinkedPmts.map((p: any) => p.id).filter(Boolean);
+        if (hasAllocations && linkedIds.length > 0) {
+          await trx('payment_allocations').whereIn('payment_id', linkedIds).del();
+        }
+        await trx('customer_payments').where('invoice_id', invoiceId).del();
+      } else if (hasBankTxTable || hasCdlTable) {
+        if (hasCdlTable) await trx('cash_drawer_ledger').where('reference_id', invoiceId).del();
+      }
+    };
+
+    // Helper: Apply new Cash Invoice settlement splits (Cash Drawer / Bank Transfer / Direct to Supplier)
+    const applyNewCashSettlements = async () => {
+      const inputPaymentMethod = String((input as any).payment_method || '').toUpperCase();
+      const inputAccountId = String((input as any).payment_account_id || '').trim();
+      const hasInputSplits = Array.isArray((input as any).payment_splits) && (input as any).payment_splits.length > 0;
+      const isSingleDirectToSupplier =
+        !hasInputSplits &&
+        (inputPaymentMethod === 'DIRECT_TO_SUPPLIER' || inputAccountId === 'DIRECT_TO_SUPPLIER');
+
+      const resolvedSplits: Array<{
+        payment_account_id: string;
+        amount: number;
+        isCashDrawer: boolean;
+        isDirectToSupplier: boolean;
+        targetBankId: string | null;
+        targetBankName: string;
+        targetSupplierId: string | null;
+        targetSupplierName: string;
+        targetSupplierCity: string | null;
+        effectivePaymentMethod: string;
+      }> = [];
+
+      if (isSingleDirectToSupplier) {
+        const supplierId = String((input as any).supplier_id || '').trim();
+        if (!supplierId) {
+          throw new ValidationError('Target supplier is required for Direct to Supplier payment');
+        }
+        const supplier = await trx('suppliers').where({ id: supplierId }).first();
+        if (!supplier) {
+          throw new ValidationError('Selected target supplier not found');
+        }
+        resolvedSplits.push({
+          payment_account_id: 'DIRECT_TO_SUPPLIER',
+          amount: newGrandTotal,
+          isCashDrawer: false,
+          isDirectToSupplier: true,
+          targetBankId: null,
+          targetBankName: '',
+          targetSupplierId: supplier.id,
+          targetSupplierName: supplier.name || '',
+          targetSupplierCity: supplier.city || null,
+          effectivePaymentMethod: 'DIRECT_TO_SUPPLIER',
+        });
+      } else {
+        let rawSplits: Array<{ payment_account_id: string | number; amount: number }> = [];
+        if (hasInputSplits) {
+          rawSplits = (input as any).payment_splits;
+        } else {
+          rawSplits = [{
+            payment_account_id: inputAccountId || 'CASH_DRAWER',
+            amount: newGrandTotal,
+          }];
+        }
+
+        let splitSum = 0;
+        for (const split of rawSplits) {
+          const rawAcc = String(split.payment_account_id || '').trim() || 'CASH_DRAWER';
+          const splitAmt = Math.round(Number(split.amount || 0) * 100) / 100;
+          if (splitAmt <= 0 || isNaN(splitAmt)) {
+            throw new ValidationError('Split amount must be greater than 0');
+          }
+          splitSum = Math.round((splitSum + splitAmt) * 100) / 100;
+
+          const isCashDrawer =
+            rawAcc === 'CASH_DRAWER' ||
+            rawAcc === 'cash-drawer' ||
+            rawAcc.toUpperCase() === 'CASH' ||
+            (rawSplits.length === 1 && inputPaymentMethod === 'CASH' && rawAcc === '');
+
+          let targetBankId: string | null = null;
+          let targetBankName = '';
+          let effectivePaymentMethod = 'CASH';
+
+          if (!isCashDrawer) {
+            const bankAcc = await trx('bank_accounts').where({ id: rawAcc }).first();
+            if (!bankAcc) {
+              throw new ValidationError(`Selected payment account '${rawAcc}' not found`);
+            }
+            targetBankId = bankAcc.id;
+            targetBankName = bankAcc.bank_name || '';
+            effectivePaymentMethod = 'BANK_TRANSFER';
+          }
+
+          resolvedSplits.push({
+            payment_account_id: rawAcc,
+            amount: splitAmt,
+            isCashDrawer,
+            isDirectToSupplier: false,
+            targetBankId,
+            targetBankName,
+            targetSupplierId: null,
+            targetSupplierName: '',
+            targetSupplierCity: null,
+            effectivePaymentMethod,
+          });
+        }
+
+        if (hasInputSplits && Math.abs(splitSum - newGrandTotal) > 0.01) {
+          throw new ValidationError('Split payment total must equal the invoice Grand Total.');
+        }
+      }
+
+      if (newGrandTotal > 0 && resolvedSplits.length > 0) {
+        const hasCustContraCols = await trx.schema.hasColumn('customer_payments', 'contra_supplier_id');
+        for (let i = 0; i < resolvedSplits.length; i++) {
+          const split = resolvedSplits[i];
+          const splitSuffix = resolvedSplits.length > 1 ? `-${i + 1}` : '';
+          const paymentNumber = `RCV-${existing.invoice_number}${splitSuffix}`;
+
+          const custPmtPayload: Record<string, any> = {
+            customer_id: customerId,
+            invoice_id: invoiceId,
+            payment_number: paymentNumber,
+            payment_date: input.date || new Date().toISOString().split('T')[0],
+            amount: split.amount,
+            payment_method: split.effectivePaymentMethod,
+            payment_type: 'INVOICE_SETTLEMENT',
+            bank_account_id: split.targetBankId,
+            notes: split.isDirectToSupplier
+              ? `Direct to Supplier - ${split.targetSupplierName}${split.targetSupplierCity ? ` (${split.targetSupplierCity})` : ''} (Invoice #${existing.invoice_number})`
+              : split.isCashDrawer
+                ? (resolvedSplits.length > 1 ? `Cash Split Settlement (Invoice #${existing.invoice_number})` : `Cash Settlement (Invoice #${existing.invoice_number})`)
+                : (resolvedSplits.length > 1 ? `Bank Split Settlement - ${split.targetBankName} (Invoice #${existing.invoice_number})` : `Bank Settlement - ${split.targetBankName} (Invoice #${existing.invoice_number})`),
+            cheque_status: 'CLEARED',
+            created_by: userId || existing.created_by || null,
+          };
+          if (split.isDirectToSupplier && split.targetSupplierId && hasCustContraCols) {
+            custPmtPayload.contra_supplier_id = split.targetSupplierId;
+            custPmtPayload.counterparty_name = split.targetSupplierName || null;
+            custPmtPayload.counterparty_city = split.targetSupplierCity || null;
+          }
+
+          const [pmt] = await trx('customer_payments').insert(custPmtPayload).returning('*');
+          if (hasAllocations && pmt?.id) {
+            await trx('payment_allocations').insert({
+              payment_id: pmt.id,
+              invoice_id: invoiceId,
+              allocated_amount: split.amount,
+            });
+          }
+
+          if (split.isDirectToSupplier && split.targetSupplierId) {
+            const customerLabel = walkInCustomerName || targetCustomer.name || 'Customer';
+            const customerCityStr = !walkInCustomerName ? (targetCustomer.city || null) : null;
+            const contraLabel = customerCityStr ? `${customerLabel} (${customerCityStr})` : customerLabel;
+            await recordDirectToSupplierContraPayment(trx, {
+              supplierId: split.targetSupplierId,
+              amount: split.amount,
+              paymentDate: input.date || new Date().toISOString().split('T')[0],
+              notes: `Direct settlement from ${contraLabel} (Invoice #${existing.invoice_number})`,
+              userId: userId || existing.created_by || null,
+              customerId,
+              customerName: customerLabel,
+              customerCity: customerCityStr,
+            });
+          } else if (!split.isCashDrawer && split.targetBankId) {
+            await trx('bank_accounts').where('id', split.targetBankId).increment('current_balance', split.amount);
+            if (hasBankTxTable) {
+              await trx('bank_transactions').insert({
+                bank_account_id: split.targetBankId,
+                transaction_type: 'DEPOSIT',
+                type: 'INFLOW',
+                amount: split.amount,
+                source_type: 'SALES',
+                source: 'SALES',
+                reference_id: invoiceId,
+                description: resolvedSplits.length > 1
+                  ? `Sales Invoice Split Payment: Invoice #${existing.invoice_number}`
+                  : `Sales Invoice Cash Settlement: Invoice #${existing.invoice_number}`,
+                transaction_date: input.date || new Date().toISOString().split('T')[0],
+                category: 'SALES',
+                created_by: userId || existing.created_by || null,
+              });
+            }
+          } else if (hasCdlTable) {
+            await trx('cash_drawer_ledger').insert({
+              type: 'INFLOW',
+              amount: split.amount,
+              reference_id: invoiceId,
+              description: resolvedSplits.length > 1
+                ? `Sales Invoice Split Cash Payment: Invoice #${existing.invoice_number}`
+                : `Sales Invoice Cash Settlement: Invoice #${existing.invoice_number}`,
+              transaction_date: input.date || new Date().toISOString().split('T')[0],
+              created_by: userId || existing.created_by || null,
+            });
+          }
+        }
+      }
+    };
+
+    const hasSettlementPayload =
+      Boolean((input as any).payment_account_id) ||
+      Boolean((input as any).payment_method) ||
+      (Array.isArray((input as any).payment_splits) && (input as any).payment_splits.length > 0);
+
+    if (customerChanged) {
+      if (hasAllocations) {
+        await trx('payment_allocations').where('invoice_id', invoiceId).del();
+      }
+      const oldCustomerRow = existing.customer_id
+        ? await trx('customers').where('id', existing.customer_id).first()
+        : null;
+      const wasOldCash =
+        oldCustomerRow?.customer_type === 'CASH' ||
+        isWalkInCustomer(oldCustomerRow, existing) ||
+        isPosBill;
+
+      if (wasOldCash) {
+        await reverseExistingInvoiceSettlements();
+      } else {
+        await trx('customer_payments').where('invoice_id', invoiceId).update({ invoice_id: null, updated_at: new Date() });
+      }
+
+      if (isCashCustomer) {
+        finalPaidAmount = newGrandTotal;
+        await applyNewCashSettlements();
+      } else {
+        finalPaidAmount = 0;
+      }
+    } else if (isCashCustomer) {
+      finalPaidAmount = newGrandTotal;
+      if (hasSettlementPayload) {
+        // Payment method / account / splits or amount updated: reverse all old cash/bank/contra entries and recreate clean settlements
+        await reverseExistingInvoiceSettlements();
+        await applyNewCashSettlements();
+      } else {
+        // Amount-only fallback adjustment
+        const linkedCashPmts = await trx('customer_payments').where('invoice_id', invoiceId).orderBy('created_at', 'asc').select('*');
+        if (linkedCashPmts.length > 0) {
+          const primaryPmt = linkedCashPmts[0];
+          const otherSum = linkedCashPmts.slice(1).reduce((s: number, p: any) => s + Number(p.amount || 0), 0);
+          const newPrimaryAmt = Math.max(0, Math.round((newGrandTotal - otherSum) * 100) / 100);
+          const delta = Math.round((newPrimaryAmt - Number(primaryPmt.amount || 0)) * 100) / 100;
+
+          await trx('customer_payments')
+            .where('id', primaryPmt.id)
+            .update({ amount: newPrimaryAmt, payment_date: input.date, updated_at: new Date() });
+
+          if (primaryPmt.bank_account_id && Math.abs(delta) > 0.001) {
+            await trx('bank_accounts').where('id', primaryPmt.bank_account_id).increment('current_balance', delta);
+          }
+          if (hasAllocations) {
+            await trx('payment_allocations')
+              .where({ invoice_id: invoiceId, payment_id: primaryPmt.id })
+              .update({ allocated_amount: newPrimaryAmt });
+          }
+        }
+      }
+    } else {
+      // Same credit customer: reverse cash settlement if it somehow existed previously, otherwise preserve alreadyPaid
+      const oldLinked = await trx('customer_payments').where('invoice_id', invoiceId).select('id');
+      if (oldLinked.length > 0 && alreadyPaid === 0) {
+        await reverseExistingInvoiceSettlements();
+      }
+      finalPaidAmount = alreadyPaid;
+    }
+
+    const newBalanceDue = Math.max(0, Math.round((newGrandTotal - finalPaidAmount) * 100) / 100);
+    const newStatus = newBalanceDue <= 0 ? 'PAID' : finalPaidAmount > 0 ? 'PARTIAL' : 'UNPAID';
+
+    const updatePayload: Record<string, any> = {
+      customer_id: customerId,
+      walk_in_customer_name: walkInCustomerName,
+      date: input.date,
+      due_date: input.due_date ?? existing.due_date ?? null,
+      subtotal,
+      discount,
+      delivery_charge: deliveryCharge,
+      slip_charges: slipCharges,
+      total_amount: newGrandTotal,
+      paid_amount: finalPaidAmount,
+      status: newStatus,
+      notes: input.notes ?? null,
+      transport: input.transport ?? null,
+      updated_at: new Date(),
+    };
+
+    const hasBalanceDueCol = await trx.schema.hasColumn('sales_invoices', 'balance_due');
+    if (hasBalanceDueCol) {
+      updatePayload.balance_due = newBalanceDue;
+    }
+    const hasUpdatedByCol = await trx.schema.hasColumn('sales_invoices', 'updated_by');
+    if (hasUpdatedByCol) {
+      updatePayload.updated_by = actorLabel;
+    }
+
+    await trx('sales_invoices').where('id', invoiceId).update(updatePayload);
+    return invoiceId;
+  });
+}
 
 

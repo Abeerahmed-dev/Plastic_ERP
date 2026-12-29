@@ -220,8 +220,15 @@ export async function getLiquidityLedgerReport() {
 
   const issued_post_dated_cheques = Number(issuedPdcs?.total || 0);
 
-  // Customer Market Receivables (Udhaar) & Customer Advance Wallet Liabilities
-  const customers = await db('customers').select('id');
+  const hasCustIsDeleted = await db.schema.hasColumn('customers', 'is_deleted');
+  const hasSuppIsDeleted = await db.schema.hasColumn('suppliers', 'is_deleted');
+
+  // Customer Market Receivables (Udhaar) & Customer Advance Wallet Liabilities (active only)
+  const customers = await db('customers')
+    .modify((qb) => {
+      if (hasCustIsDeleted) qb.where('is_deleted', false);
+    })
+    .select('id');
   let market_receivables = 0;
   let customer_advances_liability = 0;
   for (const c of customers) {
@@ -234,8 +241,12 @@ export async function getLiquidityLedgerReport() {
   const inventoryReport = await getInventoryLedgerReport();
   const total_inventory_value = inventoryReport.reduce((sum, item) => sum + Number(item.total_asset_value || 0), 0);
 
-  // Accounts Payable (Supplier debt owed to market) & Supplier Advances Asset using Global Account Netting
-  const suppliers = await db('suppliers').select('id');
+  // Accounts Payable (Supplier debt owed to market) & Supplier Advances Asset (active only)
+  const suppliers = await db('suppliers')
+    .modify((qb) => {
+      if (hasSuppIsDeleted) qb.where('is_deleted', false);
+    })
+    .select('id');
   let total_accounts_payable = 0;
   let supplier_advances_asset = 0;
   for (const s of suppliers) {
@@ -319,7 +330,12 @@ export async function getLiquidityLedgerReport() {
  * GET /api/reports/liquidity/receivables
  */
 export async function getLiquidityReceivablesDetail() {
-  const customers = await db('customers').select('*');
+  const hasCustIsDeleted = await db.schema.hasColumn('customers', 'is_deleted');
+  const customers = await db('customers')
+    .modify((qb) => {
+      if (hasCustIsDeleted) qb.where('is_deleted', false);
+    })
+    .select('*');
   const list = [];
 
   for (const c of customers) {
@@ -348,7 +364,12 @@ export async function getLiquidityReceivablesDetail() {
  * GET /api/reports/liquidity/customer-advances
  */
 export async function getLiquidityCustomerAdvancesDetail() {
-  const customers = await db('customers').select('*');
+  const hasCustIsDeleted = await db.schema.hasColumn('customers', 'is_deleted');
+  const customers = await db('customers')
+    .modify((qb) => {
+      if (hasCustIsDeleted) qb.where('is_deleted', false);
+    })
+    .select('*');
   const list = [];
 
   for (const c of customers) {
@@ -377,7 +398,12 @@ export async function getLiquidityCustomerAdvancesDetail() {
  * GET /api/reports/liquidity/payables
  */
 export async function getLiquidityPayablesDetail() {
-  const suppliers = await db('suppliers').select('*');
+  const hasSuppIsDeleted = await db.schema.hasColumn('suppliers', 'is_deleted');
+  const suppliers = await db('suppliers')
+    .modify((qb) => {
+      if (hasSuppIsDeleted) qb.where('is_deleted', false);
+    })
+    .select('*');
   const list = [];
 
   for (const s of suppliers) {
@@ -461,7 +487,12 @@ export async function getLiquidityPendingExpensesDetail() {
  * GET /api/reports/liquidity/supplier-advances
  */
 export async function getLiquiditySupplierAdvancesDetail() {
-  const suppliers = await db('suppliers').select('*');
+  const hasSuppIsDeleted = await db.schema.hasColumn('suppliers', 'is_deleted');
+  const suppliers = await db('suppliers')
+    .modify((qb) => {
+      if (hasSuppIsDeleted) qb.where('is_deleted', false);
+    })
+    .select('*');
   const list = [];
 
   for (const s of suppliers) {
@@ -740,6 +771,7 @@ export async function getCashLedgerReport(startDate?: string, endDate?: string) 
       'si.invoice_number',
       'si.notes as invoice_notes',
       'cp.payment_method',
+      'cp.payment_type',
       'cp.notes',
       'c.name as customer_name',
       'cp.amount as amount',
@@ -764,6 +796,7 @@ export async function getCashLedgerReport(startDate?: string, endDate?: string) 
       'cp.created_at',
       'cp.payment_number',
       'cp.payment_method',
+      'cp.payment_type',
       'cp.notes',
       'c.name',
       'si.invoice_number',
@@ -780,6 +813,7 @@ export async function getCashLedgerReport(startDate?: string, endDate?: string) 
       'sp.payment_date as date',
       'sp.created_at',
       'sp.payment_number',
+      'sp.payment_type',
       'sp.notes',
       's.name as supplier_name',
       'sp.amount'
@@ -818,6 +852,10 @@ export async function getCashLedgerReport(startDate?: string, endDate?: string) 
         )
         .orderBy('e.created_at', 'desc');
 
+  const hasCdlInflowCat = await db.schema.hasColumn('cash_drawer_ledger', 'inflow_category');
+  const hasCdlSourceType = await db.schema.hasColumn('cash_drawer_ledger', 'source_type');
+  const hasCdlCreatedByLabel = await db.schema.hasColumn('cash_drawer_ledger', 'created_by_label');
+
   let transferQuery = db('cash_drawer_ledger as cdl')
     .where(function() {
       this.whereNull('cdl.reference_id')
@@ -826,10 +864,14 @@ export async function getCashLedgerReport(startDate?: string, endDate?: string) 
     .select(
       'cdl.id',
       'cdl.transaction_date as date',
+      db.raw("TO_CHAR(cdl.transaction_date, 'YYYY-MM-DD') as transaction_date_str"),
       'cdl.created_at',
       'cdl.type',
       'cdl.description',
-      'cdl.amount'
+      'cdl.amount',
+      ...(hasCdlSourceType ? ['cdl.source_type as cdl_source_type'] : [db.raw('NULL as cdl_source_type')]),
+      ...(hasCdlInflowCat ? ['cdl.inflow_category'] : [db.raw('NULL as inflow_category')]),
+      ...(hasCdlCreatedByLabel ? ['cdl.created_by_label'] : [db.raw('NULL as created_by_label')])
     )
     .orderBy('cdl.created_at', 'desc');
 
@@ -853,6 +895,58 @@ export async function getCashLedgerReport(startDate?: string, endDate?: string) 
         .orderBy('el.created_at', 'desc')
     : null;
 
+  let bankSalesQuery = db('customer_payments as cp')
+    .leftJoin('customers as c', 'cp.customer_id', 'c.id')
+    .leftJoin('sales_invoices as si', 'cp.invoice_id', 'si.id')
+    .leftJoin('bank_accounts as ba', 'cp.bank_account_id', 'ba.id')
+    .leftJoin('sales_invoice_items as sii', 'si.id', 'sii.invoice_id')
+    .leftJoin('products as p', 'sii.product_id', 'p.id')
+    .whereNotNull('cp.invoice_id')
+    .whereIn('cp.payment_method', ['BANK_TRANSFER', 'BANK', 'ONLINE'])
+    .select(
+      'cp.id',
+      'cp.payment_date as date',
+      'cp.created_at',
+      'cp.payment_number',
+      'si.invoice_number',
+      'si.notes as invoice_notes',
+      'cp.payment_method',
+      'cp.payment_type',
+      'cp.notes',
+      'c.name as customer_name',
+      'ba.bank_name as bank_name',
+      'cp.amount as amount',
+      db.raw(`
+        COALESCE(
+          json_agg(
+            json_build_object(
+              'product_name', p.name,
+              'qty', sii.quantity,
+              'net_kg', COALESCE(sii.net_kg_processed, sii.quantity),
+              'price', sii.unit_price,
+              'total', sii.total_price
+            )
+          ) FILTER (WHERE p.id IS NOT NULL),
+          '[]'
+        ) as order_details
+      `)
+    )
+    .groupBy(
+      'cp.id',
+      'cp.payment_date',
+      'cp.created_at',
+      'cp.payment_number',
+      'cp.payment_method',
+      'cp.payment_type',
+      'cp.notes',
+      'c.name',
+      'ba.bank_name',
+      'si.invoice_number',
+      'si.notes',
+      'cp.amount'
+    )
+    .orderBy('cp.created_at', 'desc');
+
   if (startDate) {
     const startDateOnly = startDate.includes('T') ? startDate.split('T')[0] : startDate;
     custQuery = custQuery.where(function () {
@@ -872,6 +966,9 @@ export async function getCashLedgerReport(startDate?: string, endDate?: string) 
         this.where('el.created_at', '>=', startDate).orWhereRaw('el.date::text >= ?', [startDateOnly]);
       });
     }
+    bankSalesQuery = bankSalesQuery.where(function () {
+      this.where('cp.created_at', '>=', startDate).orWhereRaw('cp.payment_date::text >= ?', [startDateOnly]);
+    });
   }
 
   if (endDate) {
@@ -894,14 +991,18 @@ export async function getCashLedgerReport(startDate?: string, endDate?: string) 
         this.where('el.created_at', '<=', endTimestamp).orWhereRaw('el.date::text <= ?', [endDateOnly]);
       });
     }
+    bankSalesQuery = bankSalesQuery.where(function () {
+      this.where('cp.created_at', '<=', endTimestamp).orWhereRaw('cp.payment_date::text <= ?', [endDateOnly]);
+    });
   }
 
-  const [custRows, suppRows, expRows, transferRows, empCashRows] = await Promise.all([
+  const [custRows, suppRows, expRows, transferRows, empCashRows, bankSalesRows] = await Promise.all([
     custQuery,
     suppQuery,
     expQuery,
     transferQuery.catch(() => []),
     empCashQuery ? empCashQuery.catch(() => []) : Promise.resolve([]),
+    bankSalesQuery.catch(() => []),
   ]);
 
   const results: any[] = [];
@@ -914,11 +1015,13 @@ export async function getCashLedgerReport(startDate?: string, endDate?: string) 
     const amt = Number(item.amount || 0);
     const isRefund = amt < 0;
 
-    const isPos = Boolean(
-      (item.payment_number && item.payment_number.includes('POS')) ||
-      (item.invoice_number && item.invoice_number.startsWith('POS')) ||
-      (item.notes && item.notes.toLowerCase().includes('pos')) ||
-      (item.invoice_notes && item.invoice_notes.toLowerCase().includes('pos'))
+    const isAdvanceDeposit = item.payment_type === 'ADVANCE_DEPOSIT' || item.payment_type === 'ADVANCE';
+
+    const isPos = !isAdvanceDeposit && Boolean(
+      (item.payment_number && /\bpos\b/i.test(item.payment_number)) ||
+      (item.invoice_number && /^pos\b/i.test(item.invoice_number)) ||
+      (item.notes && /\bpos\b/i.test(item.notes)) ||
+      (item.invoice_notes && /\bpos\b/i.test(item.invoice_notes))
     );
 
     if (isRefund) {
@@ -942,13 +1045,15 @@ export async function getCashLedgerReport(startDate?: string, endDate?: string) 
         id: item.id,
         date: item.date,
         created_at: item.created_at,
-        entry_type: isPos ? 'POS SALE' : 'CASH PAYMENT',
+        entry_type: isPos ? 'POS SALE' : isAdvanceDeposit ? 'CUSTOMER ADVANCE' : 'CASH PAYMENT',
         source,
         source_type: source,
         transaction_type: 'DEPOSIT',
         description: isPos
           ? `Walk-in POS Sale: ${item.customer_name || 'Counter Customer'}`
-          : `Cash Payment from ${item.customer_name || 'Customer'}${item.invoice_number ? ` (Inv #${item.invoice_number})` : ''}`,
+          : isAdvanceDeposit
+            ? `Advance Deposit (Cash) from ${item.customer_name || 'Customer'}${item.payment_number ? ` (${item.payment_number})` : ''}`
+            : `Cash Payment from ${item.customer_name || 'Customer'}${item.invoice_number ? ` (Inv #${item.invoice_number})` : ''}`,
         amount: amt,
         cash_in: amt,
         cash_out: 0,
@@ -957,18 +1062,46 @@ export async function getCashLedgerReport(startDate?: string, endDate?: string) 
     }
   }
 
+  for (const bItem of bankSalesRows) {
+    const rawOrderDetails = typeof bItem.order_details === 'string'
+      ? JSON.parse(bItem.order_details)
+      : (Array.isArray(bItem.order_details) ? bItem.order_details : []);
+    const amt = Math.abs(Number(bItem.amount || 0));
+    if (amt <= 0) continue;
+
+    results.push({
+      id: `bank-memo-${bItem.id}`,
+      date: bItem.date,
+      created_at: bItem.created_at,
+      entry_type: 'BANK SETTLEMENT',
+      is_non_cash_memo: true,
+      bank_name: bItem.bank_name || 'Bank',
+      source: 'BANK_MEMO',
+      source_type: 'BANK_MEMO',
+      transaction_type: 'MEMO',
+      description: `Bank Transfer (${bItem.bank_name || 'Bank'}): ${bItem.customer_name || 'Customer'}${bItem.invoice_number ? ` (Inv #${bItem.invoice_number})` : ''}`,
+      amount: amt,
+      cash_in: 0,
+      cash_out: 0,
+      order_details: Array.isArray(rawOrderDetails) ? rawOrderDetails : [],
+    });
+  }
+
   for (const sp of suppRows) {
     const amt = Number(sp.amount || 0);
+    const isSupplierAdvance = sp.payment_type === 'ADVANCE_DEPOSIT' || sp.payment_type === 'ADVANCE';
     if (amt >= 0) {
       results.push({
         id: sp.id,
         date: sp.date,
         created_at: sp.created_at,
-        entry_type: 'SUPPLIER PAYMENT',
+        entry_type: isSupplierAdvance ? 'SUPPLIER ADVANCE' : 'SUPPLIER PAYMENT',
         source: 'OUTFLOW',
         source_type: 'OUTFLOW',
         transaction_type: 'WITHDRAWAL',
-        description: `Cash Payment to Supplier: ${sp.supplier_name || 'Vendor'}${sp.payment_number ? ` (${sp.payment_number})` : ''}`,
+        description: isSupplierAdvance
+          ? `Advance Deposit (Cash) to Supplier: ${sp.supplier_name || 'Vendor'}${sp.payment_number ? ` (${sp.payment_number})` : ''}`
+          : `Cash Payment to Supplier: ${sp.supplier_name || 'Vendor'}${sp.payment_number ? ` (${sp.payment_number})` : ''}`,
         amount: amt,
         cash_out: amt,
         cash_in: 0,
@@ -1013,6 +1146,49 @@ export async function getCashLedgerReport(startDate?: string, endDate?: string) 
   for (const t of (transferRows || [])) {
     const amt = Number(t.amount || 0);
     const isInflow = String(t.type || '').toUpperCase() === 'INFLOW' || String(t.type || '').toUpperCase() === 'DEPOSIT';
+    const isOwnerCashInflow = String(t.cdl_source_type || '').toUpperCase() === 'OWNER_CASH_INFLOW';
+
+    if (isOwnerCashInflow) {
+      const dateStr =
+        (typeof t.transaction_date_str === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(t.transaction_date_str)
+          ? t.transaction_date_str
+          : toLocalCalendarDateString(t.date) || toLocalCalendarDateString(t.created_at)) || '';
+      const catFromDesc = t.description && String(t.description).includes(' — ')
+        ? String(t.description).split(' — ')[0].trim()
+        : t.description;
+      const catLabel = t.inflow_category || catFromDesc || 'Opening Cash (Galla)';
+      let noteText = '';
+      if (t.description) {
+        const prefix = `${catLabel} — `;
+        if (t.description.startsWith(prefix)) {
+          noteText = t.description.slice(prefix.length);
+        } else if (t.description !== catLabel) {
+          noteText = t.description;
+        }
+      }
+      results.push({
+        id: t.id,
+        date: dateStr,
+        created_at: t.created_at,
+        entry_type: 'OWNER CASH INFLOW',
+        ledger_type: 'cash_inflow',
+        isSale: false,
+        is_owner_cash_inflow: true,
+        inflow_category: catLabel,
+        note: noteText,
+        created_by_label: t.created_by_label || 'Owner',
+        source: 'CUSTOMER_PAYMENT',
+        source_type: 'CUSTOMER_PAYMENT',
+        transaction_type: 'DEPOSIT',
+        description: t.description || catLabel,
+        amount: amt,
+        cash_in: amt,
+        cash_out: 0,
+        order_details: [],
+      });
+      continue;
+    }
+
     const isCapital = t.description && (
       t.description.toLowerCase().includes('capital') ||
       t.description.toLowerCase().includes('float') ||
@@ -1706,4 +1882,158 @@ export async function getInventoryValuationReport() {
     throw err;
   }
 }
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const DATE_YYYY_MM_DD_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+
+function toLocalCalendarDateString(value: Date | string | undefined | null): string | undefined {
+  if (!value) return undefined;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+    const d = new Date(trimmed);
+    if (!Number.isNaN(d.getTime())) {
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    }
+    return trimmed.slice(0, 10);
+  }
+  if (Number.isNaN(value.getTime())) return undefined;
+  return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`;
+}
+
+export interface OwnerCashInflowInput {
+  amount: number;
+  date: string;
+  category: string;
+  note?: string;
+}
+
+function normalizeOwnerCashInflowInput(data: OwnerCashInflowInput) {
+  const amt = Math.round(Number(data.amount) * 100) / 100;
+  if (!Number.isFinite(amt) || amt <= 0) {
+    throw Object.assign(new Error('Amount must be a positive number greater than 0'), { statusCode: 400 });
+  }
+  const dateStr = String(data.date || '').trim();
+  if (!DATE_YYYY_MM_DD_REGEX.test(dateStr)) {
+    throw Object.assign(new Error('Date must be in YYYY-MM-DD format'), { statusCode: 400 });
+  }
+  const category = String(data.category || 'Opening Cash (Galla)').trim().slice(0, 100);
+  if (!category) {
+    throw Object.assign(new Error('Category / Type is required'), { statusCode: 400 });
+  }
+  const note = String(data.note || '').trim().slice(0, 400);
+  const description = note ? `${category} — ${note}` : category;
+  return { amt, dateStr, category, note, description };
+}
+
+export async function createOwnerCashInflow(
+  data: OwnerCashInflowInput,
+  userId?: string,
+  actorLabel = 'Owner',
+) {
+  const { amt, dateStr, category, note, description } = normalizeOwnerCashInflowInput(data);
+
+  return db.transaction(async (trx) => {
+    const hasSourceType = await trx.schema.hasColumn('cash_drawer_ledger', 'source_type');
+    const hasInflowCat = await trx.schema.hasColumn('cash_drawer_ledger', 'inflow_category');
+    const hasCreatedByLabel = await trx.schema.hasColumn('cash_drawer_ledger', 'created_by_label');
+
+    const payload: Record<string, any> = {
+      type: 'INFLOW',
+      amount: amt,
+      description,
+      reference_id: null,
+      transaction_date: dateStr,
+      created_by: userId && UUID_REGEX.test(userId) ? userId : null,
+    };
+
+    if (hasSourceType) payload.source_type = 'OWNER_CASH_INFLOW';
+    if (hasInflowCat) payload.inflow_category = category;
+    if (hasCreatedByLabel) payload.created_by_label = String(actorLabel || 'Owner').slice(0, 150);
+
+    const [created] = await trx('cash_drawer_ledger').insert(payload).returning('*');
+    return {
+      ...created,
+      date: dateStr,
+      inflow_category: category,
+      note,
+      isSale: false,
+      ledger_type: 'cash_inflow',
+      is_owner_cash_inflow: true,
+      created_by_label: payload.created_by_label || 'Owner',
+    };
+  });
+}
+
+export async function updateOwnerCashInflow(
+  id: string,
+  data: OwnerCashInflowInput,
+  actorLabel = 'Owner',
+) {
+  if (!UUID_REGEX.test(String(id || ''))) {
+    throw Object.assign(new Error('Invalid cash inflow ID'), { statusCode: 400 });
+  }
+  const { amt, dateStr, category, note, description } = normalizeOwnerCashInflowInput(data);
+
+  return db.transaction(async (trx) => {
+    const hasSourceType = await trx.schema.hasColumn('cash_drawer_ledger', 'source_type');
+    const hasInflowCat = await trx.schema.hasColumn('cash_drawer_ledger', 'inflow_category');
+    const hasUpdatedBy = await trx.schema.hasColumn('cash_drawer_ledger', 'updated_by');
+
+    let query = trx('cash_drawer_ledger').where({ id }).whereNull('reference_id');
+    if (hasSourceType) {
+      query = query.andWhere('source_type', 'OWNER_CASH_INFLOW');
+    }
+    const existing = await query.first();
+    if (!existing) {
+      throw Object.assign(new Error('Owner cash inflow entry not found'), { statusCode: 404 });
+    }
+
+    const updatePayload: Record<string, any> = {
+      amount: amt,
+      transaction_date: dateStr,
+      description,
+      updated_at: trx.fn.now(),
+    };
+    if (hasInflowCat) updatePayload.inflow_category = category;
+    if (hasUpdatedBy) updatePayload.updated_by = String(actorLabel || 'Owner').slice(0, 150);
+
+    const [updated] = await trx('cash_drawer_ledger')
+      .where({ id })
+      .update(updatePayload)
+      .returning('*');
+
+    return {
+      ...updated,
+      date: dateStr,
+      inflow_category: category,
+      note,
+      isSale: false,
+      ledger_type: 'cash_inflow',
+      is_owner_cash_inflow: true,
+    };
+  });
+}
+
+export async function deleteOwnerCashInflow(id: string) {
+  if (!UUID_REGEX.test(String(id || ''))) {
+    throw Object.assign(new Error('Invalid cash inflow ID'), { statusCode: 400 });
+  }
+
+  return db.transaction(async (trx) => {
+    const hasSourceType = await trx.schema.hasColumn('cash_drawer_ledger', 'source_type');
+    let query = trx('cash_drawer_ledger').where({ id }).whereNull('reference_id');
+    if (hasSourceType) {
+      query = query.andWhere('source_type', 'OWNER_CASH_INFLOW');
+    }
+    const existing = await query.first();
+    if (!existing) {
+      throw Object.assign(new Error('Owner cash inflow entry not found'), { statusCode: 404 });
+    }
+
+    await trx('cash_drawer_ledger').where({ id }).del();
+    return { deleted: true, id };
+  });
+}
+
 

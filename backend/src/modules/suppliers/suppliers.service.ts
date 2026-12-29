@@ -7,6 +7,8 @@ import {
   updateSupplier,
   updateSupplierLedgerNote,
   softDeleteSupplier,
+  restoreSupplier as repoRestoreSupplier,
+  permanentDeleteSupplier as repoPermanentDeleteSupplier,
   getSupplierStatement as repoGetSupplierStatement,
   getSupplierRefundableCredits as repoGetSupplierRefundableCredits,
   SupplierWithBalance,
@@ -52,9 +54,21 @@ export async function editSupplier(
   return updated;
 }
 
-export async function deactivateSupplier(id: string): Promise<void> {
+export async function deactivateSupplier(id: string, actorLabel = 'System'): Promise<SupplierWithBalance | undefined> {
   await getSupplier(id);
-  await softDeleteSupplier(id);
+  return softDeleteSupplier(id, actorLabel);
+}
+
+export async function restoreSupplier(id: string): Promise<SupplierWithBalance> {
+  await getSupplier(id);
+  const restored = await repoRestoreSupplier(id);
+  if (!restored) throw new NotFoundError('Supplier');
+  return restored;
+}
+
+export async function permanentDeleteSupplier(id: string): Promise<void> {
+  await getSupplier(id);
+  await repoPermanentDeleteSupplier(id);
 }
 
 export async function getSupplierStatement(id: string) {

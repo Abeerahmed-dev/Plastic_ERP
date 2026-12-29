@@ -8,6 +8,8 @@ import {
   updateSupplierController,
   updateSupplierLedgerNoteController,
   deleteSupplierController,
+  restoreSupplierController,
+  permanentDeleteSupplierController,
   getSupplierLedgerController,
   getSupplierStatementController,
   getSupplierRefundableCreditsController,
@@ -36,6 +38,8 @@ router.post('/:id/notes', requireAuth, verifyRole(['ADMIN', 'OWNER', 'ACCOUNTANT
 router.patch('/:id/notes/:noteId', requireAuth, verifyRole(['ADMIN', 'OWNER', 'ACCOUNTANT']), updateSupplierNoteController);
 router.delete('/:id/notes/:noteId', requireAuth, verifyRole(['ADMIN', 'OWNER', 'ACCOUNTANT']), deleteSupplierNoteController);
 router.patch('/:id/invoice-notes/:invoiceId', requireAuth, verifyRole(['ADMIN', 'OWNER', 'ACCOUNTANT']), updateSupplierInvoiceNoteController);
-router.delete('/:id', requireAuth, verifyRole(['ADMIN', 'OWNER']), deleteSupplierController);
+router.delete('/:id', requireAuth, verifyRole(['ADMIN', 'OWNER', 'ACCOUNTANT', 'CASHIER']), deleteSupplierController);
+router.post('/:id/restore', requireAuth, verifyRole(['ADMIN', 'OWNER']), restoreSupplierController);
+router.delete('/:id/permanent', requireAuth, verifyRole(['ADMIN', 'OWNER']), permanentDeleteSupplierController);
 
 export default router;

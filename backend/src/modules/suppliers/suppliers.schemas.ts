@@ -52,6 +52,14 @@ export const supplierQuerySchema = z.object({
       if (v === 'true') return true;
       return undefined;
     }),
+  is_deleted: z
+    .string()
+    .optional()
+    .transform((v) => {
+      if (v === 'true') return true;
+      if (v === 'false') return false;
+      return undefined;
+    }),
 });
 
 export type CreateSupplierInput = z.infer<typeof createSupplierSchema>;
